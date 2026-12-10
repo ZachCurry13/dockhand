@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 
-from . import __version__, ask, compose, settings, truenas
+from . import __version__, ask, compose, settings, truenas, updater
 from .compose import ComposeError
 from .net import NetError
 from .questions import STORAGE_LABELS, pick_env, pick_ports, pick_storage, pick_tag, setup
@@ -103,14 +103,16 @@ def run(args):
                                              else f"an app called {a} already exists")
     app = ask.ask("App name", default_name if not name_ok(default_name) else "", name_ok)
     spec["tag"] = pick_tag(spec, source)
-    appdir = None
+    appdir = fastdir = None
     if spec["volumes"]:
         style = ask.choose("Store this app's files as", list(STORAGE_LABELS.values()),
                            default=STORAGE_LABELS[prefs["storage"]])
         if style == STORAGE_LABELS["datasets"]:
             parent = prefs.get("parent") or setup(offline(), {**prefs, "storage": "datasets"})["parent"]
             appdir = ask.ask("App dataset", f"/mnt/{parent}/{app}", truenas.check_host_path)
-    storage = pick_storage(spec, appdir)
+            fast = prefs.get("folders", {}).get("fast")
+            fastdir = f"/mnt/{fast}/{app}" if fast else None
+    storage = pick_storage(spec, appdir, prefs.get("folders"), fastdir)
     on_nas = not offline()
     if spec["ports"] and not on_nas:
         ask.say("  Ports are not checked: this isn't the NAS.")
@@ -135,8 +137,9 @@ def run(args):
         return
     folders = [s for s, _, _ in storage if not s.startswith(IX_PREFIX)]
     missing = [f for f in folders if not os.path.isdir(f)]
-    if appdir and any(f.startswith(appdir + "/") for f in missing) and not os.path.isdir(appdir):
-        missing.append(appdir)  # becomes the app's own dataset, created first
+    for own in (appdir, fastdir):
+        if own and any(f.startswith(own + "/") for f in missing) and not os.path.isdir(own):
+            missing.append(own)  # becomes the app's own dataset, created first
     if missing and ask.yes(f"Create missing datasets ({', '.join(sorted(missing))}), owned by {uid}:{gid}?", True):
         truenas.make_folders(missing, uid, gid)
     for path in truenas.wrong_owner(folders, uid):
@@ -149,14 +152,44 @@ def run(args):
         print(f"  Open http://<this NAS>:{p['port_number']}/")
 
 
+def auto_update(args):
+    """Check for a newer Dockhand at each run on the NAS, unless turned off in setup or with --no-update."""
+    if args.no_update or os.environ.get(updater.GUARD) or offline():
+        return False
+    try:
+        return (settings.load() or {}).get("auto_update", True) is not False
+    except SettingsError:
+        return False  # the run itself reports the damaged file
+
+
 def main():
-    parser = argparse.ArgumentParser(prog="dockhand", description=__doc__)
+    parser = argparse.ArgumentParser(prog="dockhand", description=__doc__,
+                                     epilog="Commands: dockhand <link>, dockhand setup, dockhand update, "
+                                            "dockhand version, dockhand help")
     parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app)")
     parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
     parser.add_argument("--compose", help="use a local compose file instead of a link")
     parser.add_argument("--dry-run", action="store_true", help="ask everything, install nothing, print the result")
-    parser.add_argument("--setup", action="store_true", help="change the saved preferences")
+    parser.add_argument("--setup", action="store_true", help="same as: dockhand setup (change saved preferences and folders)")
+    parser.add_argument("--no-update", action="store_true", help="don't check for a newer Dockhand this time")
     args = parser.parse_args()
+    if args.link == "help":
+        parser.print_help()
+        return
+    if args.link == "setup":  # a word, like "git status"; --setup keeps working
+        args.link, args.setup = None, True
+    if args.link == "version":
+        print(f"dockhand {__version__}")
+        return
+    if args.link == "update":
+        tag = updater.newer()
+        if tag:
+            updater.update(print, restart=False, tag=tag)
+        else:
+            print(f"Dockhand {__version__} is the newest release.")
+        return
+    if auto_update(args):
+        updater.update(print)
     try:
         import yaml  # noqa: F401
     except ImportError:

@@ -1,7 +1,7 @@
 """The questions Dockhand asks: setup once, then per app."""
 import re
 
-from . import ask, net, registry, truenas
+from . import ask, folders, net, registry, truenas
 from .compose import ComposeError
 from .truenas import IX_PREFIX
 
@@ -23,7 +23,7 @@ def number(a):
 def setup(offline, current=None):
     """offline: not on the NAS, so nothing can be looked up there."""
     cur = current or {}
-    ask.say("\nDockhand setup. Saved for next time; change it later with --setup.")
+    ask.say("\nDockhand setup. Saved for next time; change it later with: dockhand setup")
     labels = list(STORAGE_LABELS.values())
     picked = ask.choose("Where should apps keep their files by default", labels,
                         default=STORAGE_LABELS.get(cur.get("storage")))
@@ -33,20 +33,21 @@ def setup(offline, current=None):
         parent = pick_parent(offline, parent)
     uid = int(ask.ask("Run apps as user ID (568 is TrueNAS's apps user)", str(cur.get("uid", 568)), number))
     gid = int(ask.ask("Group ID", str(cur.get("gid", uid)), number))
-    return {"storage": storage, "parent": parent, "uid": uid, "gid": gid}
+    shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q))
+    auto = ask.yes("Update Dockhand automatically when a new release is out?", cur.get("auto_update", True))
+    return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto}
 
 
 OTHER = "Another dataset (type its name)"
 
 
-def pick_parent(offline, saved):
+def pick_parent(offline, saved, question="Parent dataset for app files (each app gets its own dataset inside)"):
     """Pick the dataset each app's own dataset goes inside, from a list of pools and their top datasets."""
     def exists(a):
         err = truenas.check_host_path(f"/mnt/{a}/x")
         if err or offline or truenas.dataset_exists(a):
             return err
         return f"there is no dataset {a}; make it in Datasets first, or pick another"
-    question = "Parent dataset for app files (each app gets its own dataset inside)"
     if offline:
         return ask.ask(question, saved or "pool/appdata", exists)
     found = truenas.top_datasets()
@@ -76,20 +77,31 @@ def pick_tag(spec, source):
     return ask.ask(f"Version tag for {spec['repository']}", default, check)
 
 
-def pick_storage(spec, appdir):
-    """appdir is /mnt/<parent>/<app> for datasets, or None for ixVolumes."""
+def pick_storage(spec, appdir, shared=None, fastdir=None):
+    """appdir is /mnt/<parent>/<app> for datasets, or None for ixVolumes. shared: the setup's folders.
+    fastdir: /mnt/<fast dataset>/<app> for caches and databases, or None."""
+    shared = shared or {}
     if spec["volumes"] and appdir is None:
         ask.say("  Enter keeps an ixVolume; type a /mnt/... path to use an existing folder instead.")
     storage, used = [], set()
     for v in spec["volumes"]:
         name = slug(v["target"].rstrip("/").rsplit("/", 1)[-1])
-        base = f"{appdir}/{name}" if appdir else f"{IX_PREFIX}{name}"
+        own = fastdir if fastdir and folders.is_fast(v["target"]) else appdir
+        base = f"{own}/{name}" if own else f"{IX_PREFIX}{name}"
         default, n = base, 2
         while default in used:
             default, n = f"{base}-{n}", n + 1
         from_file = f" (compose file: {v['source']})" if v["source"] else ""
-        answer = ask.ask(f"Folder for {v['target']}{from_file}", default,
-                         lambda a, d=default: None if a == d else truenas.check_host_path(a))
+        question, always = f"Folder for {v['target']}{from_file}", False
+        match = folders.shared_for(v["target"], shared)
+        if match:
+            default = match[1]
+            ask.say(f"  {v['target']} uses your {match[0]} folder {default}.")
+        elif v["target"].rstrip("/") in folders.ALWAYS_ASK:
+            hint = f"your Data folder is {shared['data']}" if shared.get("data") else "or a /mnt/... path"
+            question, always = f"{question}: this app's own folder, or your media? ({hint})", True
+        answer = ask.ask(question, default, lambda a, d=default: None if a == d else truenas.check_host_path(a),
+                         always=always)
         used.add(answer)
         storage.append((answer, v["target"], v["read_only"]))
     return storage

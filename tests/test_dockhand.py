@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import compose, net, registry, settings, source, truenas  # noqa: E402
+from dockhand import ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -383,6 +383,98 @@ class AskTests(unittest.TestCase):
         finally:
             a.shutil.get_terminal_size = real
         self.assertEqual(self.calls, [])
+
+
+class FolderTests(unittest.TestCase):
+    SAVED = {"movies": "/mnt/tank/media/movies", "tv": "/mnt/tank/media/tv", "data": "/mnt/tank/media",
+             "downloads": "/mnt/tank/downloads"}
+
+    def test_shared_matching(self):
+        self.assertEqual(folders.shared_for("/movies", self.SAVED), ("Movies", "/mnt/tank/media/movies"))
+        self.assertEqual(folders.shared_for("/data/tvshows/", self.SAVED), ("TV", "/mnt/tank/media/tv"))
+        self.assertIsNone(folders.shared_for("/app/movies", self.SAVED))  # not a top-level media folder
+        self.assertIsNone(folders.shared_for("/music", self.SAVED))  # not set in setup
+        self.assertIsNone(folders.shared_for("/data", self.SAVED))  # /data is never filled in silently
+        self.assertTrue(folders.is_fast("/var/lib/postgresql/data") and folders.is_fast("/cache"))
+        self.assertFalse(folders.is_fast("/config"))
+
+    def test_storage_uses_shared_fast_and_asks_for_data(self):
+        spec = {"volumes": [{"source": None, "target": t, "read_only": False}
+                            for t in ("/config", "/movies", "/cache", "/data")]}
+        asked = []
+        real_ask, real_say, real_quick = ask.ask, ask.say, ask.QUICK
+        ask.QUICK = True  # Default settings
+        ask.say = lambda *a: None
+        def fake(q, default="", check=None, always=False):
+            if always:
+                asked.append(q)
+            return default if not always else "/mnt/tank/media"
+        ask.ask = fake
+        try:
+            got = questions.pick_storage(spec, "/mnt/tank/appdata/app", self.SAVED, "/mnt/fast/apps/app")
+        finally:
+            ask.ask, ask.say, ask.QUICK = real_ask, real_say, real_quick
+        self.assertEqual([s for s, _, _ in got], ["/mnt/tank/appdata/app/config", "/mnt/tank/media/movies",
+                                                  "/mnt/fast/apps/app/cache", "/mnt/tank/media"])
+        self.assertEqual(len(asked), 1)
+        self.assertIn("/mnt/tank/media", asked[0])  # the question names your Data folder
+
+    def test_settings_folders(self):
+        base = {"storage": "datasets", "parent": "tank/appdata", "uid": 568, "gid": 568}
+        self.assertIsNone(settings.check(base))  # older files have no folders
+        self.assertIsNone(settings.check({**base, "folders": {**self.SAVED, "fast": "fast/apps", "newkind": "/mnt/x"}}))
+        for bad in ({"movies": "/etc"}, {"movies": "/mnt/a/../etc"}, {"fast": "/mnt/fast"}, {"movies": 3}, []):
+            self.assertIsNotNone(settings.check({**base, "folders": bad}), bad)
+
+    def test_setup_menu(self):
+        answers = iter(["Movies: not set", "/mnt/tank/media/movies", "Done"])
+        real_choose, real_ask = ask.choose, ask.ask
+        ask.choose = lambda q, options, default=None, always=False: next(answers)
+        ask.ask = lambda q, default="", check=None, always=False: next(answers)
+        try:
+            got = folders.pick_folders(True, {"tv": "/mnt/tank/tv"}, lambda q, s: "")
+        finally:
+            ask.choose, ask.ask = real_choose, real_ask
+        self.assertEqual(got, {"tv": "/mnt/tank/tv", "movies": "/mnt/tank/media/movies"})
+
+
+class UpdaterTests(unittest.TestCase):
+    def test_versions_and_sums(self):
+        self.assertTrue(updater.parse("v0.10.0") > updater.parse("0.9.9"))
+        self.assertIsNone(updater.parse("latest"))
+        good = "a" * 64
+        self.assertEqual(updater.expected_sum(f"{good}  dockhand.pyz\n"), good)
+        self.assertIsNone(updater.expected_sum(f"{good}  other.pyz\nnot-a-hash  dockhand.pyz"))
+
+    def run_update(self, body, sums_for, started="dockhand 9.9.9"):
+        import hashlib
+        d = tempfile.mkdtemp()
+        path = os.path.join(d, "dockhand.pyz")
+        with open(path, "wb") as f:
+            f.write(b"old copy")
+        files = {"SHA256SUMS": f"{hashlib.sha256(sums_for).hexdigest()}  dockhand.pyz".encode(), "dockhand.pyz": body}
+        real = (updater.own_file, updater.net.get, updater.subprocess.run)
+        updater.own_file = lambda: path
+        updater.net.get = lambda url, accept=None: files[url.rsplit("/", 1)[-1]]
+        updater.subprocess.run = lambda *a, **k: type("R", (), {"stdout": started + "\n"})()
+        said = []
+        try:
+            tag = updater.update(said.append, restart=False, tag="v9.9.9")
+        finally:
+            updater.own_file, updater.net.get, updater.subprocess.run = real
+        with open(path, "rb") as f:
+            now = f.read()
+        return tag, now, sorted(os.listdir(d)), said
+
+    def test_update_swaps_in_checked_copy_and_keeps_old(self):
+        tag, now, files, _ = self.run_update(b"new copy", b"new copy")
+        self.assertEqual((tag, now, files), ("v9.9.9", b"new copy", ["dockhand.pyz", "dockhand.pyz.old"]))
+
+    def test_bad_checksum_or_broken_copy_changes_nothing(self):
+        for body, sums_for, started in ((b"tampered", b"new copy", "dockhand 9.9.9"), (b"new", b"new", "Traceback")):
+            tag, now, files, said = self.run_update(body, sums_for, started)
+            self.assertEqual((tag, now, files), (None, b"old copy", ["dockhand.pyz"]))
+            self.assertIn("carrying on", said[0])
 
 
 if __name__ == "__main__":

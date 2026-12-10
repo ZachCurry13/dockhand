@@ -34,16 +34,27 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
    system (TrueNAS 25.10 has it), and as typed prompts otherwise or when the
    screen is very narrow. It also works over SSH (`ssh -t root@<nas>`) from
    another computer or a phone terminal app.
-4. The first time, it asks three setup questions and saves the answers in
+4. The first time, it asks a few setup questions and saves the answers in
    `~/.config/dockhand/settings.json` on the NAS:
    - where apps keep their files by default: **datasets** that Dockhand makes
      (`<parent>/<app>/<folder>`, owned by the app's user) or **ixVolumes**
      (TrueNAS makes and manages them);
    - the parent dataset for app datasets, such as `<pool>/appdata`;
-   - the user and group ID apps run as (default `568`, TrueNAS's `apps` user).
+   - the user and group ID apps run as (default `568`, TrueNAS's `apps` user);
+   - optional shared folders, each an existing `/mnt/...` folder: Data (one
+     folder holding your media), Downloads, Movies, TV, Music, Books, Comics,
+     Audiobooks, Podcasts, Photos and Backups, plus a fast-pool dataset for
+     caches and databases.
 
-   `--setup` changes them later. A damaged settings file stops Dockhand
-   with its name; it is never overwritten.
+   `dockhand setup` (or `--setup`) changes them later. A damaged settings
+   file stops Dockhand with its name; it is never overwritten.
+
+   At install, an app folder named like a shared folder (`/movies`, `/tv`,
+   `/downloads`, also under `/data/` or `/media/`) uses yours, and `/cache`,
+   `/transcode` and database folders go to the fast pool. `/data` and
+   `/media` are always asked, even with Default settings: for many apps
+   they hold the app's own files, not your media. Dockhand never changes
+   the owner of a shared folder; it warns when the app's user doesn't own it.
 5. Pick **Default settings** to accept every value Dockhand can work out
    itself; it then asks only what it can't (such as a password the compose
    file requires) and what needs a yes (such as settings it won't apply).
@@ -54,6 +65,29 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
 
 Add `--dry-run` to see what would be installed without installing anything,
 and `--compose <file>` to use a compose file that isn't on GitHub.
+
+## Commands
+```sh
+dockhand <GitHub link or image>   # install an app
+dockhand setup                    # change saved settings and shared folders
+dockhand update                   # update Dockhand now
+dockhand version                  # show the version
+dockhand help                     # also -h or --help
+```
+Options: `--dry-run` (show what would be installed), `--compose <file>`
+(a compose file that isn't on GitHub), `--no-update` (skip the update check
+this once).
+
+**Updates.** On the NAS, each run checks GitHub for a newer release. A newer
+`dockhand.pyz` is checked against the release's `SHA256SUMS` and test-started
+before it replaces the old one, which is kept as `dockhand.pyz.old`; if any
+step fails, Dockhand says so and carries on with the version it has. Turn this
+off in `dockhand setup`. To go back one version:
+```sh
+mv /root/dockhand.pyz.old /root/dockhand.pyz
+```
+Copies older than 0.4.0 can't update themselves: run the `curl` line from
+step 1 once.
 
 ## What it does
 - Finds the project's compose file (main file first; test and dev files last,
@@ -102,7 +136,7 @@ before they reach TrueNAS, and nothing goes through a shell.
 ```sh
 python3 -m venv .venv && .venv/bin/pip install pyyaml
 make test     # unit tests, no network
-make build    # tests, then dist/dockhand.pyz
+make build    # tests, then dist/dockhand.pyz and dist/SHA256SUMS
 ```
 Source is in `src/dockhand/`: `source.py` finds where the app comes from (a
 compose file, a repository or an image), `compose.py` reads the compose file,
@@ -110,4 +144,6 @@ compose file, a repository or an image), `compose.py` reads the compose file,
 builds the Custom App settings and calls `midclt`, `questions.py` holds the
 setup and per-app questions (`ask.py` the dialog boxes and prompts),
 `settings.py` keeps the saved preferences, and `__main__.py` runs the steps.
-The version is in `__init__.py`; bump it with each release tag.
+The version is in `__init__.py`; bump it with each release tag (`v` plus that
+version), and attach both `dist/dockhand.pyz` and `dist/SHA256SUMS` to the
+release, or installed copies won't update to it.
