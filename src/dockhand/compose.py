@@ -66,6 +66,11 @@ def companions(services, name):
     return [s for s in services if s != name and (s in deps(name) or name in deps(s))]
 
 
+def active(services):
+    """Services docker compose starts by default: those under profiles: are optional extras."""
+    return {n: s for n, s in services.items() if not (isinstance(s, dict) and s.get("profiles"))} or services
+
+
 def split_image(image):
     image = str(image).strip()
     if "@" in image:
@@ -144,8 +149,12 @@ def to_spec(name, svc):
         raise ComposeError(f"service {name} is empty")
     if not svc.get("image"):
         raise ComposeError(f"service {name} has no image: (it is built from source); TrueNAS needs a published image")
-    repo, tag = split_image(svc["image"])
     skipped, notes = [], []
+    image = str(svc["image"]).strip()
+    if "@" in image and ":" in image.split("@")[0].rsplit("/", 1)[-1]:
+        image = image.split("@")[0]  # a tag pinned by digest: keep the tag, which TrueNAS's form can hold
+        notes.append(f"the digest pin is dropped; {image} is used")
+    repo, tag = split_image(image)
     if svc.get("privileged"):
         skipped.append("privileged mode (full control of the NAS)")
     for cap in svc.get("cap_add") or []:
@@ -162,7 +171,10 @@ def to_spec(name, svc):
         if addr and addr not in ("0.0.0.0", "::"):
             skipped.append(f"bind address {addr} for port {p} (TrueNAS will publish it on every address)")
     for opt in svc.get("security_opt") or []:
-        skipped.append(f"security option {opt}")
+        if str(opt).replace("=", ":").removesuffix(":true") == "no-new-privileges":
+            notes.append("security_opt no-new-privileges (a hardening setting) is not carried over")
+        else:
+            skipped.append(f"security option {opt}")
     if str(svc.get("user", "")).split(":")[0] in ("0", "root"):
         notes.append("the compose file runs it as root; Dockhand uses the user you pick instead")
     if svc.get("env_file"):

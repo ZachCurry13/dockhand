@@ -23,7 +23,7 @@ def number(a):
 def setup(offline, current=None):
     """offline: not on the NAS, so nothing can be looked up there."""
     cur = current or {}
-    print("\nDockhand setup. Saved for next time; change it later with --setup.")
+    ask.say("\nDockhand setup. Saved for next time; change it later with --setup.")
     labels = list(STORAGE_LABELS.values())
     picked = ask.choose("Where should apps keep their files by default", labels,
                         default=STORAGE_LABELS.get(cur.get("storage")))
@@ -65,7 +65,7 @@ def pick_tag(spec, source):
                 default = candidate
                 break
     if default == "latest":
-        print("  No version number found to pin; 'latest' updates whenever the image does.")
+        ask.say("  No version number found to pin; 'latest' updates whenever the image does.")
 
     def check(tag):
         if not re.match(r"^\w[\w.-]{0,127}$", tag):
@@ -79,7 +79,7 @@ def pick_tag(spec, source):
 def pick_storage(spec, appdir):
     """appdir is /mnt/<parent>/<app> for datasets, or None for ixVolumes."""
     if spec["volumes"] and appdir is None:
-        print("  Enter keeps an ixVolume; type a /mnt/... path to use an existing folder instead.")
+        ask.say("  Enter keeps an ixVolume; type a /mnt/... path to use an existing folder instead.")
     storage, used = [], set()
     for v in spec["volumes"]:
         name = slug(v["target"].rstrip("/").rsplit("/", 1)[-1])
@@ -123,7 +123,7 @@ def pick_env(spec, tz, uid, gid, typed_already):
         elif ask.looks_secret(name) and not (value and value in typed_already):
             typed = ask.secret(name)
             if not typed and value and PLACEHOLDER_RE.search(value):
-                print(f"  {name} keeps the compose file's placeholder {value!r}; change it in Edit.")
+                ask.say(f"  {name} keeps the compose file's placeholder {value!r}; change it in Edit.")
             env[name] = typed or value
         elif value == "":
             env[name] = ask.ask(f"{name} (empty in the compose file)", "")

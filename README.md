@@ -20,8 +20,13 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
    and copy it to the NAS.
 2. Run it:
    ```sh
-   python3 dockhand.pyz https://github.com/<owner>/<repo>
+   python3 dockhand.pyz
    ```
+   It asks for the app's GitHub link first (or give the link after
+   `dockhand.pyz`). Questions show as dialog boxes when `whiptail` is on the
+   system (TrueNAS 25.10 has it), and as typed prompts otherwise or when the
+   screen is very narrow. It also works over SSH (`ssh -t root@<nas>`) from
+   another computer or a phone terminal app.
 3. The first time, it asks three setup questions and saves the answers in
    `~/.config/dockhand/settings.json` on the NAS:
    - where apps keep their files by default: **datasets** that Dockhand makes
@@ -32,16 +37,24 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
 
    `--setup` changes them later. A damaged settings file stops Dockhand
    with its name; it is never overwritten.
-4. Answer the app's questions. Each has a default in `[brackets]`; Enter
-   takes it. The storage style can be switched for one app, and any single
+4. Pick **Default settings** to accept every value Dockhand can work out
+   itself; it then asks only what it can't (such as a password the compose
+   file requires) and what needs a yes (such as settings it won't apply).
+   **Advanced settings** asks everything, each with a default Enter takes.
+   The storage style can be switched for one app, and any single
    folder can be pointed at an existing `/mnt/...` path (a media library, say).
-5. Check the summary and type `y`.
+5. Check the summary and answer yes.
 
 Add `--dry-run` to see what would be installed without installing anything,
 and `--compose <file>` to use a compose file that isn't on GitHub.
 
 ## What it does
-- Finds the project's compose file (main file first; test and dev files last).
+- Finds the project's compose file (main file first; test and dev files last,
+  with a warning when only those exist). In very large repositories it looks
+  in the top folder and the usual setup folders (`docker`, `deploy`...).
+- When a service is only built from source, uses the image the project
+  publishes under its own name (`ghcr.io/<owner>/<repo>` or Docker Hub), if
+  one exists. Services under `profiles:` (optional extras) are left out.
 - Pins the newest release as the version tag when the registry has it, instead
   of `latest`.
 - Asks for a folder per mount (default `/mnt/<parent>/<app>/<name>`, or an
@@ -64,7 +77,8 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
   the app really needs them.
 - Install apps that need other containers beside them (`depends_on`, such as
   an app plus its database). Check TrueNAS's own Apps catalog for those.
-- Install images built from source (`build:`) or pinned by digest.
+- Install a service built from source (`build:`) when the project publishes
+  no image under its own name. An image pinned by digest keeps its tag only.
 - Read `env_file:` files. Their values have to be added as environment variables.
 - Save passwords anywhere except the app's own settings in TrueNAS.
 

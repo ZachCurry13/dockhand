@@ -12,7 +12,9 @@ API = "https://api.github.com"
 RAW = "https://raw.githubusercontent.com"
 NAME_RE = re.compile(r"^[A-Za-z0-9_.-]{1,100}$")
 COMPOSE_RE = re.compile(r"^(docker-)?compose([._-][\w.-]+)?\.ya?ml$", re.I)
-SIDE_RE = re.compile(r"(^|[/._-])(tests?|e2e|dev|ci|examples?|hack|rootless)([/._-]|$)", re.I)  # listed last
+SIDE_RE = re.compile(r"(^|[/._-])(tests?|e2e|dev|ci|examples?|hack|rootless|devcontainer|playwright|cypress|suites?"
+                     r"|build|scripts|src|internal|benchmarks?)([/._-]|$)", re.I)  # listed last
+SETUP_DIRS = re.compile(r"^(docker|deploy(ment)?|compose|install(ation)?|contrib|setup|selfhost(ing|ed)?)$", re.I)
 MANIFESTS = ", ".join([
     "application/vnd.oci.image.index.v1+json",
     "application/vnd.docker.distribution.manifest.list.v2+json",
@@ -22,6 +24,10 @@ MANIFESTS = ", ".join([
 
 
 class NetError(Exception):
+    pass
+
+
+class TooBig(NetError):
     pass
 
 
@@ -50,7 +56,7 @@ def request(url, headers=None, method="GET"):
             _down = True
         raise NetError(f"can't reach {url}: {e.reason}")
     if len(body) > MAX_BYTES:
-        raise NetError(f"answer bigger than {MAX_BYTES >> 20} MB: {url}")
+        raise TooBig(f"answer bigger than {MAX_BYTES >> 20} MB: {url}")
     return status, hdrs, body
 
 
@@ -81,11 +87,28 @@ def parse_link(link):
     return owner, repo, ref, path
 
 
+def _tree(owner, repo, sha, recursive):
+    url = f"{API}/repos/{owner}/{repo}/git/trees/{sha}" + ("?recursive=1" if recursive else "")
+    return json.loads(get(url)).get("tree", [])
+
+
 def find_compose_files(owner, repo, ref):
-    tree = json.loads(get(f"{API}/repos/{owner}/{repo}/git/trees/{ref or 'HEAD'}?recursive=1"))
-    paths = [t["path"] for t in tree.get("tree", []) if t.get("type") == "blob"
-             and COMPOSE_RE.match(t["path"].rsplit("/", 1)[-1])]
+    try:
+        tree = _tree(owner, repo, ref or "HEAD", True)
+    except TooBig:  # a huge repository: look at the top folder and the usual setup folders only
+        tree = _tree(owner, repo, ref or "HEAD", False)
+        for d in [t for t in tree if t.get("type") == "tree" and SETUP_DIRS.match(t["path"])]:
+            tree += [{**t, "path": f"{d['path']}/{t['path']}"} for t in _tree(owner, repo, d["sha"], True)]
+    paths = [t["path"] for t in tree if t.get("type") == "blob" and COMPOSE_RE.match(t["path"].rsplit("/", 1)[-1])]
     return sorted(paths, key=lambda p: (bool(SIDE_RE.search(p)), p.count("/"), len(p)))
+
+
+def published_image(owner, repo):
+    """The image a project publishes under its own name, when one exists; None otherwise."""
+    for image in (f"ghcr.io/{owner}/{repo}".lower(), f"{owner}/{repo}".lower()):
+        if tag_exists(image, "latest"):
+            return image
+    return None
 
 
 def fetch_file(owner, repo, ref, path):

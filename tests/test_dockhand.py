@@ -102,6 +102,15 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(compose.companions(services, "solo"), [])
         self.assertEqual(compose.companions(services, "db"), ["app"])  # db is needed by app
 
+    def test_profiles_digest_and_hardening(self):
+        services = {"app": {"image": "a"}, "extra": {"image": "b", "profiles": ["debug"], "depends_on": ["app"]}}
+        self.assertEqual(list(compose.active(services)), ["app"])
+        self.assertEqual(compose.companions(compose.active(services), "app"), [])
+        s = compose.to_spec("db", {"image": "valkey/valkey:9@sha256:abc", "security_opt": ["no-new-privileges:true"]})
+        self.assertEqual((s["repository"], s["tag"], s["skipped"]), ("valkey/valkey", "9", []))
+        self.assertEqual(len(s["notes"]), 2)
+        self.assertTrue(compose.to_spec("x", {"image": "a", "security_opt": ["seccomp:unconfined"]})["skipped"])
+
     def test_build_from_source_refused(self):
         with self.assertRaises(ComposeError):
             compose.to_spec("app", {"build": "."})
@@ -214,7 +223,7 @@ class ParentPickTests(unittest.TestCase):
         from dockhand import ask, questions
         real_top, real_ask = truenas.top_datasets, ask.ask
         truenas.top_datasets = lambda: ["fast", "fast/config", "bulk", "bulk/media"]
-        ask.ask = lambda q, default="", check=None: default  # press Enter
+        ask.ask = lambda q, default="", check=None, **kw: default  # press Enter
         try:
             self.assertEqual(questions.pick_parent(False, ""), "fast/config")
             self.assertEqual(questions.pick_parent(False, "bulk/media"), "bulk/media")
@@ -252,10 +261,90 @@ class LinkTests(unittest.TestCase):
         self.assertEqual(sorted(files, key=lambda p: (bool(net.SIDE_RE.search(p)), p.count("/"), len(p)))[0],
                          "docker/docker-compose.yml")
 
+    def test_compose_files_in_big_repos_and_ranking(self):
+        trees = {"HEAD": [{"path": "compose.yaml", "type": "blob"}, {"path": "docker", "type": "tree", "sha": "d1"},
+                          {"path": "web", "type": "tree", "sha": "w1"}],
+                 "d1": [{"path": "docker-compose.yml", "type": "blob"}]}
+        real = net._tree
+        net._tree = lambda o, r, sha, rec: (_ for _ in ()).throw(net.TooBig("big")) if rec and sha == "HEAD" else trees[sha]
+        try:
+            self.assertEqual(net.find_compose_files("o", "r", None), ["compose.yaml", "docker/docker-compose.yml"])
+        finally:
+            net._tree = real
+        self.assertTrue(net.SIDE_RE.search(".devcontainer/docker-compose.yml"))
+        self.assertFalse(net.SIDE_RE.search("docker/docker-compose.yml"))
+
+    def test_published_image(self):
+        real = net.tag_exists
+        net.tag_exists = lambda image, tag: image == "owner/app"
+        try:
+            self.assertEqual(net.published_image("Owner", "App"), "owner/app")
+            net.tag_exists = lambda image, tag: None  # registry can't be checked
+            self.assertIsNone(net.published_image("o", "r"))
+        finally:
+            net.tag_exists = real
+
     def test_registry_host(self):
         self.assertEqual(net._registry("nginx"), ("registry-1.docker.io", "library/nginx"))
         self.assertEqual(net._registry("linuxserver/plex"), ("registry-1.docker.io", "linuxserver/plex"))
         self.assertEqual(net._registry("ghcr.io/a/b"), ("ghcr.io", "a/b"))
+
+
+class AskTests(unittest.TestCase):
+    def setUp(self):
+        from dockhand import ask
+        self.ask = ask
+        self.saved = ask.UI, ask.QUICK, ask.subprocess.run, ask.input if hasattr(ask, "input") else None
+        self.calls = []
+
+    def tearDown(self):
+        a = self.ask
+        a.UI, a.QUICK, a.subprocess.run = self.saved[:3]
+        a.__dict__.pop("input", None)
+        a._said.clear()
+
+    def fake_whiptail(self, code, answer):
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            return type("R", (), {"returncode": code, "stderr": answer})()
+        self.ask.UI, self.ask.subprocess.run = True, run
+
+    def test_quick_mode_skips_good_defaults_only(self):
+        a = self.ask
+        a.QUICK = True
+        a.input = lambda prompt: "typed"
+        self.assertEqual(a.ask("Port", "8080", lambda x: None), "8080")
+        self.assertEqual(a.ask("Port", "80", lambda x: "busy" if x == "80" else None), "typed")
+        self.assertEqual(a.ask("Value", ""), "typed")
+        self.assertEqual(a.ask("Link", "x", always=True), "typed")
+        self.assertEqual(a.choose("Pick", ["a", "b"], default="b"), "b")
+
+    def test_whiptail_boxes(self):
+        a = self.ask
+        self.fake_whiptail(0, "2")
+        a.say("  a note")
+        self.assertEqual(a.choose("Pick", ["a", "b"]), "b")
+        cmd = self.calls[-1]
+        self.assertIn("--menu", cmd)
+        self.assertTrue(cmd[cmd.index("--menu") + 1].startswith("  a note\nPick"))  # notes open the next box
+        self.assertEqual(cmd[-4:], ["1", "a", "2", "b"])
+        self.fake_whiptail(1, "")
+        with self.assertRaises(KeyboardInterrupt):  # Cancel stops Dockhand
+            a.ask("Name", "x")
+        self.assertFalse(a.yes("Install it?"))  # yesno: exit 1 means No
+
+    def test_value_starting_with_dash_uses_plain_prompt(self):
+        a = self.ask
+        self.fake_whiptail(0, "unused")
+        a.input = lambda prompt: ""
+        self.assertEqual(a.ask("Command", "--serve"), "--serve")
+        real = a.shutil.get_terminal_size
+        a.shutil.get_terminal_size = lambda fallback: (40, 30)  # narrow phone screen
+        try:
+            self.assertEqual(a.ask("Name", "x"), "x")
+        finally:
+            a.shutil.get_terminal_size = real
+        self.assertEqual(self.calls, [])
 
 
 if __name__ == "__main__":
