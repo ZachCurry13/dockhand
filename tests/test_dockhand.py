@@ -764,6 +764,23 @@ class ManageTests(unittest.TestCase):
         self.assertTrue(errors[0].endswith("503 Unavailable") and len(errors[0]) < 500)
 
 
+class ListRowTests(unittest.TestCase):
+    def test_rows_are_short_with_state_only_when_not_running(self):
+        cfgs = {"fam": {"image": {"tag": "latest"}, "ports": [{"port_number": 31000}], "networks": [{"name": "dockhand-fam"}]},
+                "fam-db": {"image": {"tag": "18"}, "networks": [{"name": "dockhand-fam"}]}}
+        real = truenas.midclt
+        truenas.midclt = lambda m, name: cfgs[name]
+        try:
+            rows = apps.rows_for([{"name": "fam", "custom": True, "state": "STOPPED"},
+                                  {"name": "fam-db", "custom": True, "state": "RUNNING"},
+                                  {"name": "plex", "custom": False, "state": "RUNNING"}])
+        finally:
+            truenas.midclt = real
+        self.assertEqual(rows, ["fam       ix-app :latest  :31000 stopped",
+                                "└ fam-db  ix-app :18      for fam",
+                                "plex      catalog"])
+
+
 class RemoveTests(unittest.TestCase):
     def test_remove_takes_companions_keeps_folders_and_asks_first(self):
         from dockhand import manage
@@ -1006,8 +1023,7 @@ class AppsTests(unittest.TestCase):
         finally:
             truenas.midclt, ask.choose, apps.edit, apps.sys.stdin, truenas.nas_address = real
             ask._said.clear()
-        self.assertEqual(shown[0], ["kuma  ix-app :1.23.0  running  http://192.0.2.7:3001/",
-                                    "plex  catalog         running", "Leave"])
+        self.assertEqual(shown[0], ["kuma  ix-app :1.23.0  :3001", "plex  catalog", "Leave"])
         self.assertEqual((len(shown), opened), (2, ["kuma"]))
 
     def test_check_uses_truenas_flag_for_latest_and_tags_for_versions(self):

@@ -27,14 +27,16 @@ def image(cfg):
 
 def listing(dry=False):
     apps = installed()
-    rows = rows_for(apps, truenas.nas_address())
+    ip = truenas.nas_address()
+    rows = rows_for(apps)
     if not sys.stdin.isatty():  # piped or scripted: print and stop
-        print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)))
+        print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)) + (f"\nOpen an app at http://{ip}:<port>." if ip else ""))
         return
     leave = "Leave"
     while True:
         picked = ask.choose("ix-app = Custom App, editable here; :tag = its image tag (:latest follows the newest "
-                            "image, :2 stays on version 2). catalog = TrueNAS catalog app, edit it in TrueNAS.",
+                            "image, :2 stays on version 2). catalog = TrueNAS catalog app, edit it in TrueNAS."
+                            + (f" Open an app at http://{ip}:<port>." if ip else ""),
                             rows + [leave], default=leave, always=True)
         if picked == leave:
             return
@@ -45,19 +47,20 @@ def listing(dry=False):
         ask.say(f"{app['name']} is a catalog app: change it with its Edit page in TrueNAS.")
 
 
-def rows_for(apps, ip):
-    """One line per app: name, kind and tag, state, where to open it, and which app a companion belongs to."""
+def rows_for(apps):
+    """One short line per app (it must fit a phone): name, kind and tag, its port, and the state only when it
+    isn't running. A companion says which app it belongs to."""
     cols = []
     for a in apps:
         cfg = (truenas.midclt("app.config", a["name"]) or {}) if a["custom"] else {}
         kind = f"ix-app :{(cfg.get('image') or {}).get('tag', '?')}" if a["custom"] else "catalog"
         ports = cfg.get("ports") or []
         owner = companions.part_of(a["name"], cfg)
-        where = (f"part of {owner}" if owner else
-                 f"http://{ip}:{ports[0]['port_number']}/" if ports and ip and a["state"] == "RUNNING" else "")
-        cols.append((("└ " if owner else "") + a["name"], kind, a["state"].lower(), where))
-    widths = [max((len(c[i]) for c in cols), default=0) for i in range(3)]
-    return [f"{n:<{widths[0]}}  {k:<{widths[1]}}  {s:<{widths[2]}}  {w}".rstrip() for n, k, s, w in cols]
+        state = "" if a["state"] == "RUNNING" else a["state"].lower()
+        where = f"for {owner}" if owner else f":{ports[0]['port_number']}" if ports else ""
+        cols.append((("└ " if owner else "") + a["name"], kind, " ".join(x for x in (where, state) if x)))
+    widths = [max((len(c[i]) for c in cols), default=0) for i in range(2)]
+    return [f"{n:<{widths[0]}}  {k:<{widths[1]}}  {w}".rstrip() for n, k, w in cols]
 
 
 def find(pick, apps):

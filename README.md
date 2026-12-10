@@ -76,7 +76,7 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 ## Commands
 ```sh
 dockhand <GitHub link or image>   # install an app
-dockhand list                     # installed apps: state, address, companions; pick one to edit
+dockhand list                     # installed apps: port, companions, state if not running; pick one to edit
 dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
 dockhand check                    # newer versions for every app, release notes, update with undo
 dockhand logs <number or name>    # why an app doesn't run: its last log lines and TrueNAS's errors
