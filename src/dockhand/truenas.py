@@ -4,6 +4,7 @@ import os
 import re
 import socket
 import subprocess
+import time
 
 APP_NAME_RE = re.compile(r"^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
@@ -161,6 +162,34 @@ def make_folders(paths, uid, gid):
 
 def wrong_owner(paths, uid):
     return [p for p in paths if os.path.isdir(p) and os.stat(p).st_uid != uid]
+
+
+def app_state(name):
+    found = midclt("app.query", [["name", "=", name]], {"select": ["name", "state"]}) or []
+    return next((a.get("state", "?") for a in found if a.get("name") == name), "MISSING")
+
+
+def wait_running(name, seconds=90, sleep=time.sleep):
+    """Wait while the app deploys; return its last state. A crash loop shows as STOPPED."""
+    state = app_state(name)
+    for _ in range(seconds // 5):
+        if state == "RUNNING":
+            break
+        sleep(5)
+        state = app_state(name)
+    return state
+
+
+def update_app(name, values, sleep=time.sleep):
+    """Save new values, then make sure the app runs on them. TrueNAS keeps an old container
+    when the app was not running (seen on 25.10), so a stop and start follows when needed."""
+    midclt("app.update", name, {"values": values}, job=True, timeout=1800)
+    state = wait_running(name, sleep=sleep)
+    if state != "RUNNING":
+        midclt("app.stop", name, job=True, timeout=600)
+        midclt("app.start", name, job=True, timeout=1800)
+        state = wait_running(name, sleep=sleep)
+    return state
 
 
 def install(body):

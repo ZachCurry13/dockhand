@@ -28,14 +28,16 @@ def listing(dry=False):
     width = max((len(a["name"]) for a in apps), default=0)
     rows = []
     for a in apps:
-        tag = (truenas.midclt("app.config", a["name"]).get("image") or {}).get("tag", "?") if a["custom"] else "catalog"
-        rows.append(f"{a['name']:<{width}}  {tag}{'' if a['state'] == 'RUNNING' else '  ' + a['state'].lower()}")
+        kind = (f"ix-app :{(truenas.midclt('app.config', a['name']).get('image') or {}).get('tag', '?')}"
+                if a["custom"] else "catalog")
+        rows.append(f"{a['name']:<{width}}  {kind}{'' if a['state'] == 'RUNNING' else '  ' + a['state'].lower()}")
     if not sys.stdin.isatty():  # piped or scripted: print and stop
         print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)))
         return
     leave = "Leave"
     while True:
-        picked = ask.choose("Apps on this NAS (catalog apps are changed in TrueNAS). Pick one to edit.",
+        picked = ask.choose("ix-app = Custom App, editable here; :tag = its image tag (:latest follows the newest "
+                            "image, :2 stays on version 2). catalog = TrueNAS catalog app, edit it in TrueNAS.",
                             rows + [leave], default=leave, always=True)
         if picked == leave:
             return
@@ -60,6 +62,7 @@ def edit(pick, dry=False, apps=None):
         raise truenas.TrueNASError(f"{app['name']} is a catalog app; change it with its Edit page in TrueNAS")
     name = app["name"]
     cfg = truenas.midclt("app.config", name)  # the whole form, sent back whole: changes never drop other settings
+    before = json.loads(json.dumps(cfg))
     changes = []
     while True:
         res = cfg.setdefault("resources", {"enable_resource_limits": False})
@@ -89,8 +92,17 @@ def edit(pick, dry=False, apps=None):
         return changes
     if not ask.yes("Save and restart the app?", True):
         return None
-    truenas.midclt("app.update", name, {"values": cfg}, job=True, timeout=1800)
-    ask.say(f"{name} is updated.")
+    ask.say(f"Saving; TrueNAS restarts {name} and Dockhand waits for it (up to a few minutes)...")
+    ask.flush()
+    state = truenas.update_app(name, cfg)
+    if state == "RUNNING":
+        ask.say(f"{name} is updated and running.")
+        return changes
+    ask.say(f"{name} is {state} with the new settings. Why: docker logs --tail 30 "
+            f"$(docker ps -aq --filter name={name} | head -1)")
+    if ask.yes("Put the old settings back?", True):
+        ask.say(f"{name} is {truenas.update_app(name, before)} with the old settings.")
+        return None
     return changes
 
 
@@ -110,6 +122,8 @@ def edit_tag(name, cfg):
     if tag == img["tag"]:
         return []
     old, img["tag"] = img["tag"], tag
+    ask.say(f"  Note: {tag} may be a different version that starts differently. After saving, Dockhand checks "
+            f"that {name} runs and offers to put {old} back if it doesn't.")
     return [f"Version   {old} -> {tag}"]
 
 
@@ -172,28 +186,3 @@ def edit_gpu(name, cfg):
         return []
     gpus["use_all_gpus"] = on
     return [f"GPU       {'on' if on else 'off'}"]
-
-
-def check():
-    """Newer versions for Custom Apps: a higher pinned version, or (for 'latest' and the like) TrueNAS's own
-    note that the image changed since it was pulled. Changes nothing."""
-    found = 0
-    for a in (a for a in installed() if a["custom"]):
-        img = truenas.midclt("app.config", a["name"]).get("image") or {}
-        if not any(c.isdigit() for c in img.get("tag", "")):
-            if a["image_update"]:
-                found += 1
-                print(f"{a['name']}: TrueNAS says a newer '{img.get('tag')}' image is out")
-            else:
-                print(f"{a['name']}: '{img.get('tag')}' is up to date")
-            continue
-        listed = registry.tags(img.get("repository", ""))
-        newer = registry.newer_tag(img.get("tag", ""), listed or [])
-        if listed is None:
-            print(f"{a['name']}: can't read the versions of {img.get('repository')}")
-        elif not newer:
-            print(f"{a['name']}: {img['tag']} is the newest {img['repository']} version like it")
-        else:
-            found += 1
-            print(f"{a['name']}: {img['repository']} {img['tag']} -> {newer}   (dockhand edit {a['name']})")
-    print(f"{found} Custom App(s) have a newer version." if found else "No newer versions found.")

@@ -5,7 +5,7 @@ import os
 import shutil
 import sys
 
-from . import __version__, apps, ask, compose, settings, truenas, updater
+from . import __version__, apps, ask, compose, settings, truenas, updater, versions
 from .compose import ComposeError
 from .net import NetError
 from .questions import STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup, summary
@@ -183,7 +183,7 @@ def main():
         elif args.link == "edit":
             apps.edit(args.target, args.dry_run)
         elif args.link == "check":
-            apps.check()
+            versions.check()
         else:
             run(args)
         ask.flush()

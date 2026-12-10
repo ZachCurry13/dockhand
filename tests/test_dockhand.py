@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import apps, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import apps, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -569,7 +569,7 @@ class AppsTests(unittest.TestCase):
         answers = ["", "8081", "4", "8192"]  # Enter takes the suggested 1.23.4; port 8081; 4 CPUs, 8192 MB
         changes, sent, cfg = self.run_edit(choices, answers, [True, True, True])
         self.assertEqual(len(changes), 4)
-        method, (name, body) = sent[-1]
+        method, (name, body) = next(s for s in sent if s[0] == "app.update")
         self.assertEqual((method, name), ("app.update", "kuma"))
         values = body["values"]
         self.assertEqual(values["image"]["tag"], "1.23.4")
@@ -577,6 +577,23 @@ class AppsTests(unittest.TestCase):
         self.assertEqual(values["resources"]["limits"], {"cpus": 4, "memory": 8192})
         self.assertTrue(values["resources"]["enable_resource_limits"] and values["resources"]["gpus"]["use_all_gpus"])
         self.assertEqual((values["envs"], values["storage"]), (self.config()["envs"], self.config()["storage"]))
+
+    def test_app_that_wont_run_is_restarted_then_put_back(self):
+        states, sent, slept = iter(["STOPPED"] * 40 + ["RUNNING"] * 40), [], []
+
+        def midclt(method, *params, **kw):
+            sent.append((method, params))
+            return [{"name": "kuma", "state": next(states)}] if method == "app.query" else None
+        real = truenas.midclt
+        truenas.midclt = midclt
+        try:
+            self.assertEqual(truenas.update_app("kuma", {"image": "new"}, sleep=slept.append), "STOPPED")
+            self.assertEqual(truenas.update_app("kuma", {"image": "old"}, sleep=slept.append), "RUNNING")
+        finally:
+            truenas.midclt = real
+        methods = [m for m, _ in sent if m != "app.query"]
+        self.assertEqual(methods, ["app.update", "app.stop", "app.start", "app.update"])
+        self.assertEqual(sent[-1][0], "app.query")
 
     def test_used_port_refused_and_leaving_sends_nothing(self):
         with self.assertRaisesRegex(ValueError, "another app"):
@@ -602,7 +619,7 @@ class AppsTests(unittest.TestCase):
         finally:
             truenas.midclt, ask.choose, apps.edit, apps.sys.stdin = real
             ask._said.clear()
-        self.assertEqual(shown[0], ["kuma  1.23.0", "plex  catalog", "Leave"])
+        self.assertEqual(shown[0], ["kuma  ix-app :1.23.0", "plex  catalog", "Leave"])
         self.assertEqual((len(shown), opened), (2, ["kuma"]))
 
     def test_check_uses_truenas_flag_for_latest_and_tags_for_versions(self):
@@ -617,7 +634,7 @@ class AppsTests(unittest.TestCase):
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
-                apps.check()
+                versions.check()
         finally:
             truenas.midclt, registry.tags = real
         text = out.getvalue()
