@@ -12,9 +12,13 @@ root in the TrueNAS shell, so only run it on links you trust.
 Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
 **System → Shell**.
 
-1. Build `dist/dockhand.pyz` with `make build` (see Developing) and copy it
-   to the NAS, for example into `/root/`.
-2. In the TrueNAS shell:
+1. In the TrueNAS shell, download the newest release:
+   ```sh
+   curl -fsSLo dockhand.pyz https://github.com/ZachCurry13/dockhand/releases/latest/download/dockhand.pyz
+   ```
+   Or build `dist/dockhand.pyz` yourself with `make build` (see Developing)
+   and copy it to the NAS.
+2. Run it:
    ```sh
    python3 dockhand.pyz https://github.com/<owner>/<repo>
    ```
