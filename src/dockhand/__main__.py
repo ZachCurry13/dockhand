@@ -5,13 +5,14 @@ import os
 import shutil
 import sys
 
-from . import __version__, access, apps, ask, compose, settings, truenas, updater, versions
+from . import __version__, apps, ask, compose, settings, truenas, updater, updates, versions
 from .compose import ComposeError
 from .net import NetError
-from .questions import PORT_START, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup, summary
+from .questions import PORT_START, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
+from .report import summary
 from .source import get_compose, use_published_image
 from .settings import SettingsError
-from .truenas import IX_PREFIX, TrueNASError
+from .truenas import TrueNASError
 
 DEFAULT_ADVANCED = ["Default settings (ask only what Dockhand can't work out)", "Advanced settings (ask everything)"]
 INSTALL, CHANGE = "Install it", "Change answers (shows every question)"
@@ -121,19 +122,7 @@ def run(args):
         if picked == INSTALL:
             break
         quick = False
-    folders = [s for s, _, _ in storage if not s.startswith(IX_PREFIX)]
-    missing = [f for f in folders if not os.path.isdir(f)]
-    for own in (appdir, fastdir):
-        if own and any(f.startswith(own + "/") for f in missing) and not os.path.isdir(own):
-            missing.append(own)  # becomes the app's own dataset, created first
-    if missing and ask.yes(f"Create missing datasets ({', '.join(sorted(missing))}), owned by {uid}:{gid}?", True):
-        truenas.make_folders(missing, uid, gid)
-    for path in (f for f in folders if os.path.isdir(f) and f not in missing):
-        access.check_and_offer(path, uid, gid)
-    ask.flush()
-    print("Installing (pulling the image can take a few minutes)...")
-    truenas.install(truenas.payload(app, values))
-    apps.after_install(app, values)
+    updates.install(app, values, storage, (appdir, fastdir), uid, gid)
 
 
 def auto_update(args):
@@ -189,7 +178,9 @@ def main():
         elif args.link == "edit":
             apps.edit(args.target, args.dry_run)
         elif args.link == "check":
-            versions.check()
+            updates = versions.check()
+            if updates and sys.stdin.isatty():
+                versions.offer(updates)
         else:
             run(args)
         ask.flush()

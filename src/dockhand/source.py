@@ -29,7 +29,10 @@ def get_compose(args):
                 raise NetError("no compose file in that repository, and no image published under its name")
             ask.say(f"{owner}/{repo} has no compose file; it publishes the image {image}.")
             return from_image(image, "latest"), slug(repo), (owner, repo)
-        path = ask.choose("Which compose file", found, always=True)
+        labels = [f"{f}  ({'for developers or tests' if net.SIDE_RE.search(f) else 'to run the app'})" for f in found]
+        picked = ask.choose(f"{owner}/{repo} has {len(found)} compose files, setups for running it different ways. "
+                            "Pick the one to run the app (usually the first).", labels, default=labels[0], always=True)
+        path = found[labels.index(picked)]
     ask.say(f"Reading {owner}/{repo}: {path}")
     if net.SIDE_RE.search(path):
         ask.say("  This looks like a developer or test file. Check the project's README for its real setup.")

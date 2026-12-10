@@ -78,7 +78,7 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 dockhand <GitHub link or image>   # install an app
 dockhand list                     # installed apps, numbered; pick one to edit
 dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
-dockhand check                    # newer versions for Custom Apps (pinned, or TrueNAS's note for latest)
+dockhand check                    # newer versions for every app, release notes, update with undo
 dockhand setup                    # change saved settings, shared folders and default limits
 dockhand update                   # update Dockhand now
 dockhand version                  # show the version
@@ -88,6 +88,17 @@ dockhand help                     # also -h or --help
 Edit page in TrueNAS. Folders are changed there too. `edit` reads the app's
 current settings, changes what was picked and sends the whole set back, then
 TrueNAS restarts the app.
+
+**Checking for updates.** `dockhand check` lists every app with a newer
+version: Custom Apps pinned to a version (from the image registry), Custom
+Apps on `latest` (TrueNAS's own note that a newer image is out) and catalog
+apps (updated in TrueNAS). For images from GitHub it shows the release notes.
+It then offers to update each Custom App, No by default. Before updating it
+takes a ZFS snapshot of the app's own datasets (never shared folders such as
+Movies); if the app doesn't run afterwards, it offers the old settings and
+the data from the snapshot back. Snapshots stay until deleted in TrueNAS.
+A `latest` app can't get its old image back, only its data. Changing the
+version in `dockhand edit` takes the same snapshot.
 
 **CPU, RAM and GPU.** TrueNAS starts apps with no limit, so one app can use all
 the CPU and RAM the NAS has. `dockhand setup` can set a default cap for new

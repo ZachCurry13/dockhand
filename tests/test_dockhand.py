@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import access, apps, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import access, apps, updates, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -728,39 +728,97 @@ class AppsTests(unittest.TestCase):
         query = [{"name": "a", "metadata": {"name": "ix-app"}, "image_updates_available": True},
                  {"name": "b", "metadata": {"name": "ix-app"}, "image_updates_available": False},
                  {"name": "c", "metadata": {"name": "ix-app"}},
-                 {"name": "plex", "metadata": {"name": "plex"}, "image_updates_available": True}]
+                 {"name": "plex", "metadata": {"name": "plex"}, "image_updates_available": True,
+                  "upgrade_available": True, "human_version": "1.4_1.3.30", "latest_version": "1.3.31"},
+                 {"name": "immich", "metadata": {"name": "immich"}, "upgrade_available": False}]
         tags = {"a": "latest", "b": "latest", "c": "1.2.0"}
-        real = (truenas.midclt, registry.tags)
-        truenas.midclt = lambda m, *p, **kw: query if m == "app.query" else {"image": {"repository": "r", "tag": tags[p[0]]}}
+        real = (truenas.midclt, registry.tags, net.releases)
+        truenas.midclt = lambda m, *p, **kw: (query if m == "app.query" else
+                                               {"image": {"repository": "ghcr.io/o/r", "tag": tags[p[0]]}})
         registry.tags = lambda r: ["1.2.0", "1.3.0"]
+        net.releases = lambda owner, repo: [("v1.4.0", "2026-12-09", "Not yet tagged"),
+                                            ("v1.3.0", "2026-12-01", "Faster search"), ("v1.2.0", "2026-11-01", "Old")]
         out = io.StringIO()
         try:
             with contextlib.redirect_stdout(out):
                 versions.check()
         finally:
-            truenas.midclt, registry.tags = real
+            truenas.midclt, registry.tags, net.releases = real
         text = out.getvalue()
         self.assertIn("a: TrueNAS says a newer 'latest'", text)
         self.assertIn("b: 'latest' is up to date", text)
-        self.assertIn("c: r 1.2.0 -> 1.3.0", text)
-        self.assertNotIn("plex", text)
-        self.assertIn("2 Custom App(s)", text)
+        self.assertIn("c: ghcr.io/o/r 1.2.0 -> 1.3.0\n    v1.3.0 (2026-12-01) Faster search\n    more:", text)
+        self.assertIn("a: TrueNAS says a newer 'latest' image is out\n    v1.4.0", text)  # latest: newest few
+        self.assertIn("plex (catalog): 1.4_1.3.30 -> 1.3.31", text)
+        self.assertIn("2 Custom App(s) and 1 catalog app(s) have a newer version; 1 catalog app(s) are up to date", text)
 
     def test_after_install_shows_state_and_real_address(self):
-        real = (truenas.wait_running, truenas.nas_address, apps.socket.gethostname)
-        truenas.nas_address, apps.socket.gethostname = (lambda: "192.0.2.7"), (lambda: "nas")
+        real = (truenas.wait_running, truenas.nas_address, updates.socket.gethostname)
+        truenas.nas_address, updates.socket.gethostname = (lambda: "192.0.2.7"), (lambda: "nas")
         out = io.StringIO()
         try:
             for state in ("RUNNING", "STOPPED"):
                 truenas.wait_running = lambda name, state=state: state
                 with contextlib.redirect_stdout(out):
-                    apps.after_install("hop", {"ports": [{"port_number": 31000}]})
+                    updates.after_install("hop", {"ports": [{"port_number": 31000}]})
         finally:
-            truenas.wait_running, truenas.nas_address, apps.socket.gethostname = real
+            truenas.wait_running, truenas.nas_address, updates.socket.gethostname = real
         text = out.getvalue()
         self.assertIn("Open http://192.0.2.7:31000/  or  http://nas.local:31000/", text)
         self.assertIn("hop is running", text)
         self.assertIn("hop is installed but STOPPED", text)
+
+    def test_offer_moves_pinned_app_to_newer_tag(self):
+        saved = []
+        real = (truenas.midclt, updates.save, updates.pull, ask.yes)
+        truenas.midclt = lambda m, *p, **kw: {"image": {"repository": "r", "tag": "1.2.0"}, "envs": []}
+        updates.save = lambda name, cfg, before, snapshot: saved.append((name, cfg["image"]["tag"], snapshot))
+        updates.pull = lambda name: saved.append((name, "pulled"))
+        ask.yes = lambda q, d=False: True
+        try:
+            versions.offer([("c", {"repo": "r", "from": "1.2.0", "to": "1.3.0"}),
+                            ("a", {"repo": "r", "from": "latest", "to": "latest"})])
+        finally:
+            truenas.midclt, updates.save, updates.pull, ask.yes = real
+            ask._said.clear()
+        self.assertEqual(saved, [("c", "1.3.0", True), ("a", "pulled")])
+
+    def test_snapshot_covers_only_the_apps_own_datasets(self):
+        cfg = {"storage": [
+            {"type": "host_path", "host_path_config": {"path": "/mnt/tank/apps/kuma/data"}},
+            {"type": "host_path", "host_path_config": {"path": "/mnt/fast/kuma"}},
+            {"type": "host_path", "host_path_config": {"path": "/mnt/tank/media/movies"}},
+            {"type": "ix_volume", "ix_volume_config": {"dataset_name": "x"}}]}
+        sent = []
+        real = (truenas.midclt, truenas.dataset_exists)
+        truenas.midclt = lambda m, *p, **kw: sent.append((m, p))
+        truenas.dataset_exists = lambda ds: True
+        try:
+            snaps = updates.snapshot("kuma", cfg, stamp="dockhand-1")
+        finally:
+            truenas.midclt, truenas.dataset_exists = real
+            ask._said.clear()
+        self.assertEqual(snaps, ["fast/kuma@dockhand-1", "tank/apps/kuma@dockhand-1"])
+        self.assertEqual([p[0]["dataset"] for m, p in sent], ["fast/kuma", "tank/apps/kuma"])
+        self.assertTrue(all(p[0]["recursive"] for _, p in sent))
+
+    def test_failed_update_rolls_back_settings_and_data_in_order(self):
+        sent = []
+        real = (truenas.midclt, truenas.update_app, truenas.wait_running, truenas.dataset_exists, ask.yes)
+        truenas.midclt = lambda m, *p, **kw: sent.append(m)
+        truenas.update_app = lambda name, values, sleep=None: (sent.append("app.update"), "STOPPED")[1]
+        truenas.wait_running = lambda name: "RUNNING"
+        truenas.dataset_exists = lambda ds: True
+        ask.yes = lambda q, d=False: True
+        before = {"storage": [{"type": "host_path", "host_path_config": {"path": "/mnt/tank/apps/kuma"}}]}
+        try:
+            kept = updates.save("kuma", {"new": 1}, before, snapshot=True)
+        finally:
+            truenas.midclt, truenas.update_app, truenas.wait_running, truenas.dataset_exists, ask.yes = real
+            ask._said.clear()
+        self.assertFalse(kept)
+        self.assertEqual(sent, ["pool.snapshot.create", "app.update", "app.update", "app.stop",
+                                "pool.snapshot.rollback", "app.start"])
 
     def test_newer_tag_keeps_the_shape(self):
         tags = ["1.9.0", "1.10.0", "1.10.0-alpine", "v2.0.0", "latest", "2.0"]

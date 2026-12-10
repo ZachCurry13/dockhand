@@ -1,1 +1,1 @@
-__version__ = "0.5.5"  # bump with each release tag
+__version__ = "0.6.0"  # bump with each release tag

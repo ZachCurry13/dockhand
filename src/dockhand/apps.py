@@ -1,9 +1,8 @@
 """Installed apps: dockhand list, edit and check. Only Custom Apps (TrueNAS's ix-app) are changed."""
 import json
-import socket
 import sys
 
-from . import ask, registry, truenas
+from . import ask, registry, truenas, updates
 from .questions import pick_limits, pick_ports
 
 CUSTOM = "ix-app"  # app.query metadata.name of apps made with the Custom App form
@@ -12,9 +11,11 @@ CUSTOM = "ix-app"  # app.query metadata.name of apps made with the Custom App fo
 def installed():
     """All apps, sorted by name, so the numbers in list and edit stay the same between runs."""
     found = truenas.midclt("app.query", [], {"select": ["name", "state", "metadata", "human_version",
-                                                         "image_updates_available"]}) or []
+                                                         "image_updates_available", "upgrade_available",
+                                                         "latest_version"]}) or []
     return sorted(({"name": a["name"], "state": a.get("state", "?"),
                     "image_update": bool(a.get("image_updates_available")),
+                    "upgrade": a.get("latest_version") if a.get("upgrade_available") else None,
                     "custom": (a.get("metadata") or {}).get("name") == CUSTOM,
                     "version": a.get("human_version", "")} for a in found), key=lambda a: a["name"])
 
@@ -93,18 +94,7 @@ def edit(pick, dry=False, apps=None):
         return changes
     if not ask.yes("Save and restart the app?", True):
         return None
-    ask.say(f"Saving; TrueNAS restarts {name} and Dockhand waits for it (up to a few minutes)...")
-    ask.flush()
-    state = truenas.update_app(name, cfg)
-    if state == "RUNNING":
-        ask.say(f"{name} is updated and running.")
-        return changes
-    ask.say(f"{name} is {state} with the new settings. Why: docker logs --tail 30 "
-            f"$(docker ps -aq --filter name={name} | head -1)")
-    if ask.yes("Put the old settings back?", True):
-        ask.say(f"{name} is {truenas.update_app(name, before)} with the old settings.")
-        return None
-    return changes
+    return changes if updates.save(name, cfg, before, snapshot=any(c.startswith("Version") for c in changes)) else None
 
 
 def edit_tag(name, cfg):
@@ -187,16 +177,3 @@ def edit_gpu(name, cfg):
         return []
     gpus["use_all_gpus"] = on
     return [f"GPU       {'on' if on else 'off'}"]
-
-
-def after_install(name, values):
-    """Say whether the new app came up, and where to open it."""
-    state = truenas.wait_running(name)
-    if state == "RUNNING":
-        print(f"Done. {name} is running; change it with: dockhand edit {name}")
-    else:
-        print(f"{name} is installed but {state}. Why: docker logs --tail 30 "
-              f"$(docker ps -aq --filter name={name} | head -1)")
-    where = [a for a in (truenas.nas_address(), f"{socket.gethostname()}.local") if a]
-    for p in values["ports"]:
-        print("  Open " + "  or  ".join(f"http://{a}:{p['port_number']}/" for a in where))

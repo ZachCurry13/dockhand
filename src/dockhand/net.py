@@ -110,6 +110,22 @@ def fetch_file(owner, repo, ref, path):
     return get(f"{RAW}/{owner}/{repo}/{ref or 'HEAD'}/{urllib.parse.quote(path)}").decode("utf-8", "replace")
 
 
+def releases(owner, repo):
+    """The newest releases (tag, date, first line of notes), newest first; None when they can't be read."""
+    if not (NAME_RE.match(owner) and NAME_RE.match(repo)):
+        return None
+    try:
+        status, _, body = request(f"{API}/repos/{owner}/{repo}/releases?per_page=30")
+        found = json.loads(body) if status == 200 else None
+    except (NetError, ValueError):
+        return None
+    if not isinstance(found, list):
+        return None
+    return [(str(r.get("tag_name", "")), str(r.get("published_at") or "")[:10],
+             next((line.strip("# ").strip() for line in str(r.get("body") or "").splitlines() if line.strip()), ""))
+            for r in found if isinstance(r, dict) and not r.get("draft") and not r.get("prerelease")]
+
+
 def latest_release(owner, repo):
     try:
         status, _, body = request(f"{API}/repos/{owner}/{repo}/releases/latest")
