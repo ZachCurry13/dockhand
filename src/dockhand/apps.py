@@ -1,5 +1,6 @@
 """Installed apps: dockhand list, edit and check. Only Custom Apps (TrueNAS's ix-app) are changed."""
 import json
+import socket
 import sys
 
 from . import ask, registry, truenas
@@ -186,3 +187,16 @@ def edit_gpu(name, cfg):
         return []
     gpus["use_all_gpus"] = on
     return [f"GPU       {'on' if on else 'off'}"]
+
+
+def after_install(name, values):
+    """Say whether the new app came up, and where to open it."""
+    state = truenas.wait_running(name)
+    if state == "RUNNING":
+        print(f"Done. {name} is running; change it with: dockhand edit {name}")
+    else:
+        print(f"{name} is installed but {state}. Why: docker logs --tail 30 "
+              f"$(docker ps -aq --filter name={name} | head -1)")
+    where = [a for a in (truenas.nas_address(), f"{socket.gethostname()}.local") if a]
+    for p in values["ports"]:
+        print("  Open " + "  or  ".join(f"http://{a}:{p['port_number']}/" for a in where))

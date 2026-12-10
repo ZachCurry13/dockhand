@@ -108,6 +108,16 @@ def timezone():
     return midclt("system.general.config")["timezone"]
 
 
+def nas_address():
+    """The address this NAS uses on the local network, or None. A UDP connect only picks a route; nothing is sent."""
+    try:
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as s:
+            s.connect(("10.255.255.255", 9))
+            return s.getsockname()[0]
+    except OSError:
+        return None
+
+
 def port_busy(port, proto):
     """True when something on this machine already listens on the port (system services included).
     Only meaningful when run on the NAS itself."""

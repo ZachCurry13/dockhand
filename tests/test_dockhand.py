@@ -746,6 +746,22 @@ class AppsTests(unittest.TestCase):
         self.assertNotIn("plex", text)
         self.assertIn("2 Custom App(s)", text)
 
+    def test_after_install_shows_state_and_real_address(self):
+        real = (truenas.wait_running, truenas.nas_address, apps.socket.gethostname)
+        truenas.nas_address, apps.socket.gethostname = (lambda: "192.0.2.7"), (lambda: "nas")
+        out = io.StringIO()
+        try:
+            for state in ("RUNNING", "STOPPED"):
+                truenas.wait_running = lambda name, state=state: state
+                with contextlib.redirect_stdout(out):
+                    apps.after_install("hop", {"ports": [{"port_number": 31000}]})
+        finally:
+            truenas.wait_running, truenas.nas_address, apps.socket.gethostname = real
+        text = out.getvalue()
+        self.assertIn("Open http://192.0.2.7:31000/  or  http://nas.local:31000/", text)
+        self.assertIn("hop is running", text)
+        self.assertIn("hop is installed but STOPPED", text)
+
     def test_newer_tag_keeps_the_shape(self):
         tags = ["1.9.0", "1.10.0", "1.10.0-alpine", "v2.0.0", "latest", "2.0"]
         self.assertEqual(registry.newer_tag("1.9.0", tags), "1.10.0")

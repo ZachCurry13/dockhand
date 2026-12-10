@@ -133,9 +133,7 @@ def run(args):
     ask.flush()
     print("Installing (pulling the image can take a few minutes)...")
     truenas.install(truenas.payload(app, values))
-    print(f"Done. {app} is in Apps; change anything with Edit.")
-    for p in values["ports"]:
-        print(f"  Open http://<this NAS>:{p['port_number']}/")
+    apps.after_install(app, values)
 
 
 def auto_update(args):
