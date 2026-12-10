@@ -36,6 +36,8 @@ def _box(kind, text, *args, extra=()):
         return None  # too small for a box (a phone held upright): plain prompts wrap instead
     width = min(cols - 4, 76)
     lines = sum(1 + len(line) // (width - 8) for line in body.splitlines())  # whiptail wraps a little early
+    if kind == "--menu":  # a long list scrolls inside the box instead of overflowing the screen
+        args = (max(3, min(int(args[0]), rows - lines - 10)), *args[1:])
     height = min(rows - 2, lines + 8 + (int(args[0]) if kind == "--menu" else 0))
     cmd = ["whiptail", "--title", TITLE, *extra, kind, body, str(height), str(width), *map(str, args)]
     r = subprocess.run(cmd, stderr=subprocess.PIPE, text=True)  # whiptail draws on the terminal, answers on stderr

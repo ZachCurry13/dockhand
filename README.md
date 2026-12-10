@@ -71,7 +71,7 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 dockhand <GitHub link or image>   # install an app
 dockhand list                     # installed apps, numbered; pick one to edit
 dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
-dockhand check                    # newer versions for Custom Apps with a pinned version
+dockhand check                    # newer versions for Custom Apps (pinned, or TrueNAS's note for latest)
 dockhand setup                    # change saved settings, shared folders and default limits
 dockhand update                   # update Dockhand now
 dockhand version                  # show the version

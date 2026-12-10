@@ -10,8 +10,10 @@ CUSTOM = "ix-app"  # app.query metadata.name of apps made with the Custom App fo
 
 def installed():
     """All apps, sorted by name, so the numbers in list and edit stay the same between runs."""
-    found = truenas.midclt("app.query", [], {"select": ["name", "state", "metadata", "human_version"]}) or []
+    found = truenas.midclt("app.query", [], {"select": ["name", "state", "metadata", "human_version",
+                                                         "image_updates_available"]}) or []
     return sorted(({"name": a["name"], "state": a.get("state", "?"),
+                    "image_update": bool(a.get("image_updates_available")),
                     "custom": (a.get("metadata") or {}).get("name") == CUSTOM,
                     "version": a.get("human_version", "")} for a in found), key=lambda a: a["name"])
 
@@ -24,15 +26,24 @@ def image(cfg):
 def listing(dry=False):
     apps = installed()
     width = max((len(a["name"]) for a in apps), default=0)
-    for n, a in enumerate(apps, 1):
-        what = image(truenas.midclt("app.config", a["name"])) if a["custom"] else f"catalog app {a['version']}"
-        print(f"{n:>3}. {a['name']:<{width}}  {a['state']:<9} {what}")
-    print("\nCustom Apps can be changed here: dockhand edit <number or name>. "
-          "Catalog apps use their own Edit page in TrueNAS.")
-    if apps and sys.stdin.isatty():
-        pick = ask.ask("Edit which app? (number or name, Enter to leave)", "", always=True)
-        if pick:
-            edit(pick, dry, apps)
+    rows = []
+    for a in apps:
+        tag = (truenas.midclt("app.config", a["name"]).get("image") or {}).get("tag", "?") if a["custom"] else "catalog"
+        rows.append(f"{a['name']:<{width}}  {tag}{'' if a['state'] == 'RUNNING' else '  ' + a['state'].lower()}")
+    if not sys.stdin.isatty():  # piped or scripted: print and stop
+        print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)))
+        return
+    leave = "Leave"
+    while True:
+        picked = ask.choose("Apps on this NAS (catalog apps are changed in TrueNAS). Pick one to edit.",
+                            rows + [leave], default=leave, always=True)
+        if picked == leave:
+            return
+        app = apps[rows.index(picked)]
+        if app["custom"]:
+            edit(app["name"], dry, apps)
+            return
+        ask.say(f"{app['name']} is a catalog app: change it with its Edit page in TrueNAS.")
 
 
 def find(pick, apps):
@@ -164,18 +175,25 @@ def edit_gpu(name, cfg):
 
 
 def check():
-    """Newer image versions for Custom Apps with a pinned version. Changes nothing."""
+    """Newer versions for Custom Apps: a higher pinned version, or (for 'latest' and the like) TrueNAS's own
+    note that the image changed since it was pulled. Changes nothing."""
     found = 0
     for a in (a for a in installed() if a["custom"]):
         img = truenas.midclt("app.config", a["name"]).get("image") or {}
         if not any(c.isdigit() for c in img.get("tag", "")):
-            print(f"{a['name']}: uses '{img.get('tag')}', which has no version number to compare")
+            if a["image_update"]:
+                found += 1
+                print(f"{a['name']}: TrueNAS says a newer '{img.get('tag')}' image is out")
+            else:
+                print(f"{a['name']}: '{img.get('tag')}' is up to date")
             continue
         listed = registry.tags(img.get("repository", ""))
         newer = registry.newer_tag(img.get("tag", ""), listed or [])
         if listed is None:
             print(f"{a['name']}: can't read the versions of {img.get('repository')}")
-        elif newer:
+        elif not newer:
+            print(f"{a['name']}: {img['tag']} is the newest {img['repository']} version like it")
+        else:
             found += 1
             print(f"{a['name']}: {img['repository']} {img['tag']} -> {newer}   (dockhand edit {a['name']})")
     print(f"{found} Custom App(s) have a newer version." if found else "No newer versions found.")

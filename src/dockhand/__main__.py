@@ -192,7 +192,7 @@ def main():
         sys.exit(f"Stopped: {e}")
     except (KeyboardInterrupt, EOFError):
         ask.flush()
-        sys.exit("\nCanceled. Nothing was installed.")
+        sys.exit(f"\nCanceled. Nothing was {'changed' if args.link in ('list', 'edit') else 'installed'}.")
 
 
 if __name__ == "__main__":

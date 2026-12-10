@@ -1,3 +1,5 @@
+import contextlib
+import io
 import os
 import sys
 import tempfile
@@ -582,6 +584,48 @@ class AppsTests(unittest.TestCase):
         changes, sent, _ = self.run_edit(["Leave"], [], [])
         self.assertIsNone(changes)
         self.assertNotIn("app.update", [m for m, _ in sent])
+
+    def test_list_menu_sends_catalog_apps_back_and_opens_custom_ones(self):
+        cfg = self.config()
+        real = (truenas.midclt, ask.choose, apps.edit, apps.sys.stdin)
+        truenas.midclt = lambda method, *p, **kw: {"app.query": self.QUERY, "app.config": cfg}.get(method)
+        picks, shown, opened = iter(["plex", "kuma"]), [], []
+
+        def choose(q, options, default=None, always=False):
+            shown.append(options)
+            want = next(picks)
+            return next(o for o in options if o.startswith(want))
+        ask.choose, apps.edit = choose, lambda name, dry, rows: opened.append(name)
+        apps.sys.stdin = type("TTY", (), {"isatty": lambda self: True})()
+        try:
+            apps.listing()
+        finally:
+            truenas.midclt, ask.choose, apps.edit, apps.sys.stdin = real
+            ask._said.clear()
+        self.assertEqual(shown[0], ["kuma  1.23.0", "plex  catalog", "Leave"])
+        self.assertEqual((len(shown), opened), (2, ["kuma"]))
+
+    def test_check_uses_truenas_flag_for_latest_and_tags_for_versions(self):
+        query = [{"name": "a", "metadata": {"name": "ix-app"}, "image_updates_available": True},
+                 {"name": "b", "metadata": {"name": "ix-app"}, "image_updates_available": False},
+                 {"name": "c", "metadata": {"name": "ix-app"}},
+                 {"name": "plex", "metadata": {"name": "plex"}, "image_updates_available": True}]
+        tags = {"a": "latest", "b": "latest", "c": "1.2.0"}
+        real = (truenas.midclt, registry.tags)
+        truenas.midclt = lambda m, *p, **kw: query if m == "app.query" else {"image": {"repository": "r", "tag": tags[p[0]]}}
+        registry.tags = lambda r: ["1.2.0", "1.3.0"]
+        out = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(out):
+                apps.check()
+        finally:
+            truenas.midclt, registry.tags = real
+        text = out.getvalue()
+        self.assertIn("a: TrueNAS says a newer 'latest'", text)
+        self.assertIn("b: 'latest' is up to date", text)
+        self.assertIn("c: r 1.2.0 -> 1.3.0", text)
+        self.assertNotIn("plex", text)
+        self.assertIn("2 Custom App(s)", text)
 
     def test_newer_tag_keeps_the_shape(self):
         tags = ["1.9.0", "1.10.0", "1.10.0-alpine", "v2.0.0", "latest", "2.0"]
