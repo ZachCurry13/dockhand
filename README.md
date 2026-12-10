@@ -100,6 +100,17 @@ the data from the snapshot back. Snapshots stay until deleted in TrueNAS.
 A `latest` app can't get its old image back, only its data. Changing the
 version in `dockhand edit` takes the same snapshot.
 
+**Apps that need other containers.** When the app depends on others
+(`depends_on`, such as a database or a cache), each becomes its own Custom
+App named `<app>-<service>`, installed first and checked to be running.
+They all join a Docker network Dockhand makes, `dockhand-<app>`, and keep
+their compose names on it, so the app's settings (`DB_HOST=db`) work as
+written. Companions publish no ports, so a database isn't reachable from the
+network outside the NAS. A required password left empty is generated once
+and used by every container that needs it. Auto-updaters such as Watchtower
+are left out. The shared network is made with Docker, outside TrueNAS's
+own tools; `dockhand list` and `dockhand check` make it again if it is gone.
+
 **CPU, RAM and GPU.** TrueNAS starts apps with no limit, so one app can use all
 the CPU and RAM the NAS has. `dockhand setup` can set a default cap for new
 apps, and Advanced settings ask per app. An app that goes over its RAM cap is
@@ -156,8 +167,6 @@ step 1 once.
   Docker socket mount, or keep a port bound to one address (such as
   `127.0.0.1`). It names each one it skipped; add them in **Edit** if
   the app really needs them.
-- Install apps that need other containers beside them (`depends_on`, such as
-  an app plus its database). Check TrueNAS's own Apps catalog for those.
 - Install a service built from source (`build:`) when the project publishes
   no image under its own name. An image pinned by digest keeps its tag only.
 - Read `env_file:` files. Their values have to be added as environment variables.

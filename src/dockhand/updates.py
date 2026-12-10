@@ -97,7 +97,7 @@ def install(app, values, storage, own_dirs, uid, gid):
     ask.flush()
     print("Installing (pulling the image can take a few minutes)...")
     truenas.install(truenas.payload(app, values))
-    after_install(app, values)
+    return after_install(app, values)
 
 
 def after_install(name, values):
@@ -110,3 +110,4 @@ def after_install(name, values):
     where = [a for a in (truenas.nas_address(), f"{socket.gethostname()}.local") if a]
     for p in values["ports"]:
         print("  Open " + "  or  ".join(f"http://{a}:{p['port_number']}/" for a in where))
+    return state

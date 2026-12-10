@@ -1,39 +1,21 @@
 """Dockhand: GitHub link or image name in, TrueNAS Custom App out."""
 import argparse
 import json
-import os
-import shutil
+import secrets
 import sys
 
-from . import __version__, apps, ask, compose, settings, truenas, updater, updates, versions
+from . import __version__, apps, ask, companions, compose, truenas, updater, updates, versions
 from .compose import ComposeError
 from .net import NetError
 from .questions import PORT_START, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
 from .report import summary
 from .source import get_compose, use_published_image
+from .startup import auto_update, get_settings, offline
 from .settings import SettingsError
 from .truenas import TrueNASError
 
 DEFAULT_ADVANCED = ["Default settings (ask only what Dockhand can't work out)", "Advanced settings (ask everything)"]
 INSTALL, CHANGE = "Install it", "Change answers (shows every question)"
-
-
-def offline():
-    """True when not running on the NAS; read-only NAS checks are skipped only then."""
-    return not shutil.which("midclt")
-
-
-def get_settings(args):
-    saved = settings.load()
-    if saved and not args.setup:
-        return saved
-    chosen = setup(offline(), saved)
-    if args.dry_run:
-        ask.say("  (--dry-run: setup not saved)")
-    else:
-        settings.save(chosen)
-        ask.say(f"  Saved to {settings.PATH}")
-    return chosen
 
 
 def run(args):
@@ -50,25 +32,30 @@ def run(args):
         service = labels[ask.choose(question, list(labels), default=default, always=True)]
     else:
         service = next(iter(services))
-    if len(services) > 1:
-        others = ", ".join(s for s in services if s != service)
-        ask.say(f"  Not installed: {others}. If {service} needs them, it won't work on its own.")
-    needs = compose.companions(services, service)
+    needs = companions.find(services, service)
+    others = [s for s in services if s != service and s not in needs]
     if needs:
-        raise ComposeError(f"{service} works together with {', '.join(needs)} (depends_on). Dockhand installs one-container "
-                           "apps only for now. Look for this app in TrueNAS's own Apps catalog first.")
+        ask.say(f"  {service} needs {', '.join(needs)}: each becomes its own Custom App, and they share the "
+                f"Docker network dockhand-<app> to find each other.")
+    if others:
+        ask.say(f"  Not installed: {', '.join(others)}.")
     prefs = get_settings(args)
     quick = ask.choose(f"{service}: how to set it up", DEFAULT_ADVANCED, always=True) == DEFAULT_ADVANCED[0]
     while True:  # 'Change answers' goes round again with every question shown
         ask.QUICK = quick
-        raw = compose.carried_text(compose.load_services(text), service)
+        raw = "\n".join(compose.carried_text(compose.load_services(text), s) for s in [service] + needs)
         required = compose.required_variables(raw)
         filled = {}
         for var in compose.variables_without_default(raw):
             must = var in required
             question = f"The compose file {'needs' if must else 'uses'} ${{{var}}} with no default; value"
-            filled[var] = (ask.secret(question, must) if ask.looks_secret(var) else
-                           ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None))
+            if ask.looks_secret(var):
+                filled[var] = ask.secret(question + (" (Enter: Dockhand makes a strong one)" if must else ""))
+                if must and not filled[var]:
+                    filled[var] = secrets.token_urlsafe(24)  # shared by every container that uses it
+                    ask.say(f"  Dockhand made a strong {var}; it is saved in the apps' settings in TrueNAS.")
+            else:
+                filled[var] = ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None)
         svc = compose.load_services(compose.substitute(text, filled))[service]
         use_published_image(service, svc, source)
         spec = compose.to_spec(service, svc)
@@ -113,12 +100,18 @@ def run(args):
         gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
         values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
                                       custom_user=not image_switches_user, limits=limits, gpu=gpu)
+        extra = companions.plan(app, compose.load_services(compose.substitute(text, filled)), needs, prefs,
+                                (appdir, fastdir), tz, uid, gid, {v for v in filled.values() if v})
+        if extra:
+            values["networks"] = companions.joining(app, service)
+        for name, cspec, cvalues, _, _ in extra:
+            summary(name, cspec, cvalues)
         summary(app, spec, values)
-
         if dry:
             ask.flush()
             print("\n--dry-run: this is what would be sent to TrueNAS:")
-            print(json.dumps(truenas.payload(app, ask.hide_secrets(values)), indent=2))
+            for name, v in [(e[0], e[2]) for e in extra] + [(app, values)]:
+                print(json.dumps(truenas.payload(name, ask.hide_secrets(v)), indent=2))
             return
         picked = ask.choose(f"Install {app}?", [INSTALL, CHANGE, "Cancel"], default=INSTALL, always=True)
         if picked == "Cancel":
@@ -126,17 +119,12 @@ def run(args):
         if picked == INSTALL:
             break
         quick = False
+    if extra and companions.ensure_network(companions.network(app)):
+        ask.say(f"  Made the shared Docker network {companions.network(app)}.")
+    for name, _, cvalues, cstorage, cdirs in extra:  # what the app needs runs first
+        if updates.install(name, cvalues, cstorage, cdirs, uid, gid) != "RUNNING":
+            sys.exit(f"Stopped before installing {app}: {name} isn't running. Remove it in TrueNAS's Apps page.")
     updates.install(app, values, storage, (appdir, fastdir), uid, gid)
-
-
-def auto_update(args):
-    """Check for a newer Dockhand at each run on the NAS, unless turned off in setup or with --no-update."""
-    if args.no_update or os.environ.get(updater.GUARD) or offline():
-        return False
-    try:
-        return (settings.load() or {}).get("auto_update", True) is not False
-    except SettingsError:
-        return False  # the run itself reports the damaged file
 
 
 def main():
@@ -177,6 +165,8 @@ def main():
     if args.link == "edit" and not args.target:
         sys.exit("Which app? dockhand edit <number or name> (dockhand list shows them)")
     try:
+        if args.link in ("list", "check"):
+            companions.repair_all()
         if args.link == "list":
             apps.listing(args.dry_run)
         elif args.link == "edit":

@@ -86,9 +86,9 @@ def service_menu(services):
     default = next((label for label, name in labels.items() if label.endswith("(the app)")), next(iter(labels)))
     main = labels[default]
     needs = [n for n in companions(services, main) if not role(services[n]).startswith("auto-updater")]
-    question = (f"This project runs as {len(services)} containers; Dockhand installs one. Pick the app itself."
-                + (f" Note: {main} needs {', '.join(needs)} beside it, which Dockhand can't install together yet."
-                   if needs else ""))
+    question = (f"This project runs as {len(services)} containers. Pick the app itself"
+                + (f"; what it needs comes along ({main} needs {', '.join(needs)}), each as its own Custom App."
+                   if needs else "."))
     return question, labels, default
 
 

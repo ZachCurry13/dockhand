@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import access, apps, updates, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import access, apps, companions, updates, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -560,7 +560,52 @@ services:
                                         "watchtower  (auto-updater, not needed on TrueNAS)"])
         self.assertEqual(default, "app  (the app)")
         self.assertIn("runs as 3 containers", question)
-        self.assertIn("app needs db beside it", question)  # the auto-updater isn't counted as needed
+        self.assertIn("(app needs db), each as its own Custom App", question)  # the auto-updater isn't needed
+
+
+class CompanionTests(unittest.TestCase):
+    SERVICES = """
+services:
+  db: {image: postgres:16, environment: {POSTGRES_PASSWORD: pw}, volumes: ["./pg:/var/lib/postgresql/data"],
+       ports: ["5432:5432"]}
+  cache: {image: redis:7}
+  worker: {image: acme/worker, depends_on: [cache]}
+  app: {image: acme/app, depends_on: [db, worker]}
+  watchtower: {image: containrrr/watchtower, depends_on: [app]}
+"""
+
+    def test_find_follows_needs_and_skips_auto_updaters(self):
+        services = compose.load_services(self.SERVICES)
+        self.assertEqual(companions.find(services, "app"), ["db", "worker", "cache"])
+
+    def test_network_made_once_and_names_checked(self):
+        calls, exists = [], {"dockhand-fam": 1}
+
+        def run(cmd, **kw):
+            calls.append(cmd[:3])
+            return type("R", (), {"returncode": exists.pop(cmd[-1], 0) if cmd[2] == "inspect" else 0, "stderr": ""})()
+        self.assertTrue(companions.ensure_network("dockhand-fam", run))   # inspect fails: created
+        self.assertFalse(companions.ensure_network("dockhand-fam", run))  # now it exists
+        self.assertEqual(calls, [["docker", "network", "inspect"], ["docker", "network", "create"],
+                                 ["docker", "network", "inspect"]])
+        with self.assertRaises(truenas.TrueNASError):
+            companions.ensure_network("dockhand-x; rm -rf /", run)
+
+    def test_plan_gives_each_companion_the_network_and_no_ports(self):
+        services = compose.load_services(self.SERVICES)
+        real = ask.ask
+        ask.ask = lambda q, default="", check=None, always=False: default
+        try:
+            out = companions.plan("fam", services, ["db"], {"folders": {}}, ("/mnt/tank/apps/fam", "/mnt/fast/fam"),
+                                  "UTC", 568, 568, {"pw"})  # the password was given once already
+        finally:
+            ask.ask = real
+            ask._said.clear()
+        name, spec, values, storage, dirs = out[0]
+        self.assertEqual((name, values["ports"]), ("fam-db", []))
+        self.assertEqual(values["networks"], [{"name": "dockhand-fam", "config": {"aliases": ["db"]}}])
+        self.assertEqual(storage[0][0], "/mnt/fast/fam-db/data")  # the database goes to fast storage
+        self.assertEqual(set(values["networks"][0]), {"name", "config"})
 
 
 class UpdaterTests(unittest.TestCase):
