@@ -45,7 +45,11 @@ def run(args):
         return
     text, default_name, source = get_compose(args)
     services = compose.active(compose.load_services(compose.substitute(text, {})))  # shape only; values asked below
-    service = ask.choose("Which service to install", list(services), always=True)
+    if len(services) > 1:
+        question, labels, default = compose.service_menu(services)
+        service = labels[ask.choose(question, list(labels), default=default, always=True)]
+    else:
+        service = next(iter(services))
     if len(services) > 1:
         others = ", ".join(s for s in services if s != service)
         ask.say(f"  Not installed: {others}. If {service} needs them, it won't work on its own.")

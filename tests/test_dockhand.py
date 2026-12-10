@@ -547,6 +547,22 @@ class FolderTests(unittest.TestCase):
         self.assertEqual(seen[1][-3:], [browse.BROWSE, browse.TYPE, browse.CLEAR])
 
 
+class ServiceMenuTests(unittest.TestCase):
+    def test_roles_default_and_companion_note(self):
+        services = compose.load_services("""
+services:
+  db: {image: postgres:16}
+  app: {image: ghcr.io/acme/family:1, depends_on: [db]}
+  watchtower: {image: containrrr/watchtower, depends_on: [app]}
+""")
+        question, labels, default = compose.service_menu(services)
+        self.assertEqual(list(labels), ["db  (database)", "app  (the app)",
+                                        "watchtower  (auto-updater, not needed on TrueNAS)"])
+        self.assertEqual(default, "app  (the app)")
+        self.assertIn("runs as 3 containers", question)
+        self.assertIn("app needs db beside it", question)  # the auto-updater isn't counted as needed
+
+
 class UpdaterTests(unittest.TestCase):
     def test_versions_and_sums(self):
         self.assertTrue(updater.parse("v0.10.0") > updater.parse("0.9.9"))

@@ -69,6 +69,29 @@ def companions(services, name):
     return [s for s in services if s != name and (s in deps(name) or name in deps(s))]
 
 
+ROLES = (("auto-updater, not needed on TrueNAS", ("watchtower", "ouroboros", "diun")),
+         ("database", ("postgres", "postgis", "pgvecto", "mysql", "mariadb", "mongo", "couchdb", "influxdb", "timescale")),
+         ("cache", ("redis", "valkey", "memcached", "keydb")),
+         ("proxy", ("traefik", "caddy", "nginx-proxy", "swag")))
+
+
+def role(svc):
+    image = str((svc or {}).get("image", "")).lower().rsplit("/", 1)[-1]
+    return next((label for label, words in ROLES if any(w in image for w in words)), "the app")
+
+
+def service_menu(services):
+    """(question, labels, default label) for choosing which service to install."""
+    labels = {f"{name}  ({role(svc)})": name for name, svc in services.items()}
+    default = next((label for label, name in labels.items() if label.endswith("(the app)")), next(iter(labels)))
+    main = labels[default]
+    needs = [n for n in companions(services, main) if not role(services[n]).startswith("auto-updater")]
+    question = (f"This project runs as {len(services)} containers; Dockhand installs one. Pick the app itself."
+                + (f" Note: {main} needs {', '.join(needs)} beside it, which Dockhand can't install together yet."
+                   if needs else ""))
+    return question, labels, default
+
+
 def active(services):
     """Services docker compose starts by default: those under profiles: are optional extras."""
     return {n: s for n, s in services.items() if not (isinstance(s, dict) and s.get("profiles"))} or services
