@@ -7,7 +7,7 @@ import sys
 from . import __version__, apps, ask, companions, compose, truenas, updater, updates, versions
 from .compose import ComposeError
 from .net import NetError
-from .questions import PORT_START, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
+from .questions import PORT_START, host_value, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
 from .report import summary
 from .source import get_compose, use_published_image
 from .startup import auto_update, get_settings, offline
@@ -47,6 +47,10 @@ def run(args):
         required = compose.required_variables(raw)
         filled = {}
         for var in compose.variables_without_default(raw):
+            if host_value(var):
+                filled[var] = host_value(var)
+                ask.say(f"  {var} = {filled[var]} (this NAS)")
+                continue
             must = var in required
             question = f"The compose file {'needs' if must else 'uses'} ${{{var}}} with no default; value"
             if ask.looks_secret(var):

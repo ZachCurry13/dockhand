@@ -118,6 +118,20 @@ def nas_address():
         return None
 
 
+def nas_mac(route="/proc/net/route", sysdir="/sys/class/net"):
+    """The MAC address of the network card the NAS uses for its default route, or None."""
+    try:
+        with open(route) as f:
+            iface = next((line.split()[0] for line in f.readlines()[1:] if line.split()[1:2] == ["00000000"]), None)
+        if not iface or not re.fullmatch(r"[\w.@-]{1,32}", iface):
+            return None
+        with open(f"{sysdir}/{iface}/address") as f:
+            mac = f.read().strip()
+    except OSError:
+        return None
+    return mac if re.fullmatch(r"([0-9a-f]{2}:){5}[0-9a-f]{2}", mac) else None
+
+
 def port_busy(port, proto):
     """True when something on this machine already listens on the port (system services included).
     Only meaningful when run on the NAS itself."""

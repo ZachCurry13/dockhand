@@ -160,6 +160,15 @@ def pick_ports(spec, taken, busy=None, start=None):
     return ports
 
 
+def host_value(name):
+    """What Dockhand knows about this NAS for a setting named like HOST_MAC or HOST_IP, else None."""
+    if name.upper().endswith("HOST_MAC"):
+        return truenas.nas_mac()
+    if name.upper().endswith("HOST_IP"):
+        return truenas.nas_address()
+    return None
+
+
 def pick_env(spec, tz, uid, gid, typed_already):
     env, auto = {}, {"PUID": str(uid), "PGID": str(gid), "TZ": tz}
     for name, value in spec["env"].items():
@@ -172,8 +181,12 @@ def pick_env(spec, tz, uid, gid, typed_already):
             if not typed and value and PLACEHOLDER_RE.search(value):
                 ask.say(f"  {name} keeps the compose file's placeholder {value!r}; change it in Edit.")
             env[name] = typed or value
-        elif value == "":
-            env[name] = ask.ask(f"{name} (empty in the compose file)", "")
+        elif value == "" and host_value(name):
+            env[name] = host_value(name)
+            ask.say(f"  {name} = {env[name]} (this NAS)")
+        elif value == "":  # left empty on purpose in the compose file: optional, so Default settings keep it empty
+            env[name] = "" if ask.QUICK else ask.ask(f"{name} (optional: empty in the compose file; Enter keeps it empty)",
+                                                    "", always=True)
         else:
             env[name] = value
     return env

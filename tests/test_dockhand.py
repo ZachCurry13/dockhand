@@ -608,6 +608,30 @@ services:
         self.assertEqual(set(values["networks"][0]), {"name", "config"})
 
 
+class HostValueTests(unittest.TestCase):
+    def test_nas_mac_from_default_route(self):
+        d = tempfile.mkdtemp()
+        with open(os.path.join(d, "route"), "w") as f:
+            f.write("Iface\tDestination\tGateway\nbr1\t0001A8C0\t00000000\neno1\t00000000\t0101A8C0\n")
+        os.makedirs(os.path.join(d, "eno1"))
+        with open(os.path.join(d, "eno1", "address"), "w") as f:
+            f.write("aa:bb:cc:dd:ee:ff\n")
+        self.assertEqual(truenas.nas_mac(os.path.join(d, "route"), d), "aa:bb:cc:dd:ee:ff")
+        self.assertIsNone(truenas.nas_mac(os.path.join(d, "missing"), d))
+
+    def test_env_fills_host_facts_and_keeps_optional_empty(self):
+        real = (truenas.nas_mac, truenas.nas_address, ask.QUICK)
+        truenas.nas_mac, truenas.nas_address, ask.QUICK = (lambda: "aa:bb:cc:dd:ee:ff"), (lambda: "192.0.2.7"), True
+        try:
+            env = questions.pick_env({"env": {"FAMILYFI_HOST_MAC": "", "HOST_IP": "", "TRUSTED_PROXIES": "",
+                                              "SET_HOST_MAC": "11:22:33:44:55:66"}}, "UTC", 568, 568, set())
+        finally:
+            truenas.nas_mac, truenas.nas_address, ask.QUICK = real
+            ask._said.clear()
+        self.assertEqual(env, {"FAMILYFI_HOST_MAC": "aa:bb:cc:dd:ee:ff", "HOST_IP": "192.0.2.7",
+                               "TRUSTED_PROXIES": "", "SET_HOST_MAC": "11:22:33:44:55:66"})
+
+
 class UpdaterTests(unittest.TestCase):
     def test_versions_and_sums(self):
         self.assertTrue(updater.parse("v0.10.0") > updater.parse("0.9.9"))
