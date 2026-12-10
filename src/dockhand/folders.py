@@ -1,7 +1,7 @@
 """Shared folders picked once in setup (movies, downloads...) and which app folders they fill in."""
 import os
 
-from . import ask, browse, truenas
+from . import access, ask, browse, truenas
 
 # key: (label, container folder names it fills in). Names come from a survey of ~200 self-hosted setups.
 SHARED = {
@@ -53,8 +53,9 @@ def path_check(offline):
     return check
 
 
-def pick_folders(offline, saved, pick_dataset):
+def pick_folders(offline, saved, pick_dataset, uid=568, gid=568):
     """The setup menu. pick_dataset(question, saved) picks a dataset, for fast storage."""
+    create = None if offline else (lambda path: truenas.make_folders([path], uid, gid))
     folders = dict(saved or {})
     rows = [("data", "Data (one folder holding your media)")] + [(k, label) for k, (label, _) in SHARED.items()]
     while True:
@@ -72,4 +73,7 @@ def pick_folders(offline, saved, pick_dataset):
         key, label = rows[i]
         default = folders.get(key) or (f"{folders['data']}/{key}" if folders.get("data") and key != "data" else "")
         names = SHARED.get(key, ("", ()))[1] + SEARCH.get(key, ())
-        folders[key] = browse.pick_folder(label, names, folders.get(key, ""), default, path_check(offline))
+        folders[key] = browse.pick_folder(label, names, folders.get(key, ""), default, path_check(offline),
+                                          create, folders.get("data") or browse.ROOT)
+        if folders[key] and not offline and access.check_and_offer(folders[key], uid, gid) == "read and write":
+            ask.say(f"  {label}: apps running as {uid}:{gid} can read and write there.")

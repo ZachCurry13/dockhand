@@ -160,10 +160,6 @@ def make_folders(paths, uid, gid):
     return made
 
 
-def wrong_owner(paths, uid):
-    return [p for p in paths if os.path.isdir(p) and os.stat(p).st_uid != uid]
-
-
 def app_state(name):
     found = midclt("app.query", [["name", "=", name]], {"select": ["name", "state"]}) or []
     return next((a.get("state", "?") for a in found if a.get("name") == name), "MISSING")

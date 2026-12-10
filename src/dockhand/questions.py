@@ -33,11 +33,14 @@ def setup(offline, current=None):
         parent = pick_parent(offline, parent)
     uid = int(ask.ask("Run apps as user ID (568 is TrueNAS's apps user)", str(cur.get("uid", 568)), number))
     gid = int(ask.ask("Group ID", str(cur.get("gid", uid)), number))
-    shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q))
+    port_start = int(ask.ask("New apps get NAS ports from (common ports like 8080 stay free)",
+                             str(cur.get("port_start", PORT_START)),
+                             lambda a: None if a.isdigit() and 1024 <= int(a) <= 65000 else "a port from 1024 to 65000"))
+    shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q), uid, gid)
     limits = pick_limits(cur.get("limits"), "Cap CPU and RAM for every new app? (TrueNAS's default is no limit)")
     auto = ask.yes("Update Dockhand automatically when a new release is out?", cur.get("auto_update", True))
     return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto,
-            "limits": limits}
+            "limits": limits, "port_start": port_start}
 
 
 def pick_limits(current, question):
@@ -124,10 +127,25 @@ def pick_storage(spec, appdir, shared=None, fastdir=None):
     return storage
 
 
-def pick_ports(spec, taken, busy=None):
-    """taken: ports other apps publish. busy(port, proto): is anything else listening there."""
+PORT_START = 31000  # away from common ports (80, 443, 8080...) and TrueNAS's own catalog defaults
+
+
+def free_port(start, taken, proto, busy=None):
+    port = start
+    while port in taken or (busy and busy(port, proto)):
+        port += 1
+    return port
+
+
+def pick_ports(spec, taken, busy=None, start=None):
+    """taken: ports other apps publish. busy(port, proto): is anything else listening there.
+    start: hand out NAS ports from here (new apps); None keeps the current ones as defaults (edit)."""
     ports = []
     for host, container, proto in spec["ports"]:
+        if start is not None:
+            host = free_port(max(start, 1024), taken, proto, busy)
+            if host > 65535:
+                raise ComposeError(f"no free NAS port from {start} up")
         def check(a):
             if not a.isdigit() or not 1 <= int(a) <= 65535:
                 return "type a port number"

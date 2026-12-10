@@ -39,6 +39,9 @@ def check(data):
         return "parent must be a dataset like pool/appdata"
     if not isinstance(data.get("auto_update", True), bool):
         return "auto_update must be true or false"
+    start = data.get("port_start", 31000)
+    if not isinstance(start, int) or isinstance(start, bool) or not 1024 <= start <= 65000:
+        return "port_start must be a port from 1024 to 65000"
     limits = data.get("limits")
     if limits is not None and not (isinstance(limits, dict) and all(
             isinstance(limits.get(k), int) and not isinstance(limits.get(k), bool) and limits[k] > 0

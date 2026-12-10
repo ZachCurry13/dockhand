@@ -57,14 +57,18 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
    `/transcode` and database folders go to the fast pool. `/data` and
    `/media` are always asked, even with Default settings: for many apps
    they hold the app's own files, not your media. Dockhand never changes
-   the owner of a shared folder; it warns when the app's user doesn't own it.
+   an existing shared folder. Setup and install test, as the app's user
+   (ACLs included), whether it can read and write each one. When it can't,
+   Dockhand offers to add that user to the folder's permissions (POSIX ACLs;
+   every existing entry is kept, files already inside keep theirs). Setup can also create a missing shared folder, owned by that user.
 5. Pick **Default settings** to accept every value Dockhand can work out
    itself; it then asks only what it can't (such as a password the compose
    file requires) and what needs a yes (such as settings it won't apply).
    **Advanced settings** asks everything, each with a default Enter takes.
    The storage style can be switched for one app, and any single
    folder can be pointed at an existing `/mnt/...` path (a media library, say).
-6. Check the summary and answer yes.
+6. Check the summary and pick **Install it**, or **Change answers** to go
+   through every question again before anything is installed.
 
 Add `--dry-run` to see what would be installed without installing anything,
 and `--compose <file>` to use a compose file that isn't on GitHub.
@@ -123,14 +127,16 @@ step 1 once.
   of `latest`.
 - Asks for a folder per mount (default `/mnt/<parent>/<app>/<name>`, or an
   ixVolume), a NAS port per container port, and any value the compose file
-  leaves empty. Passwords are typed hidden.
+  leaves empty. NAS ports are handed out from 31000 up (set in `dockhand
+  setup`), skipping ports other apps or the NAS use, so common ports such as
+  8080 stay free; the container keeps its own port. Passwords are typed hidden.
 - Runs the app as `568:568` (TrueNAS's `apps` user). Images that switch user
   themselves (`PUID`/`PGID`, such as LinuxServer images) get 568 through those
   instead, with TrueNAS's user setting left off.
 - With datasets: creates the app's dataset and one child dataset per folder
   (plain folders when the parent isn't a dataset) and gives only the new ones
   to that user. Existing folders are never changed; a warning says
-  when their owner doesn't match.
+  when the app's user can't read or write one.
 - Installs it with TrueNAS's own `midclt` as a Custom App (`ix-app`).
 
 ## What it won't do

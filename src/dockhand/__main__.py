@@ -5,15 +5,16 @@ import os
 import shutil
 import sys
 
-from . import __version__, apps, ask, compose, settings, truenas, updater, versions
+from . import __version__, access, apps, ask, compose, settings, truenas, updater, versions
 from .compose import ComposeError
 from .net import NetError
-from .questions import STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup, summary
+from .questions import PORT_START, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup, summary
 from .source import get_compose, use_published_image
 from .settings import SettingsError
 from .truenas import IX_PREFIX, TrueNASError
 
 DEFAULT_ADVANCED = ["Default settings (ask only what Dockhand can't work out)", "Advanced settings (ask everything)"]
+INSTALL, CHANGE = "Install it", "Change answers (shows every question)"
 
 
 def offline():
@@ -52,67 +53,74 @@ def run(args):
         raise ComposeError(f"{service} works together with {', '.join(needs)} (depends_on). Dockhand installs one-container "
                            "apps only for now. Look for this app in TrueNAS's own Apps catalog first.")
     prefs = get_settings(args)
-    ask.QUICK = ask.choose(f"{service}: how to set it up", DEFAULT_ADVANCED, always=True) == DEFAULT_ADVANCED[0]
-    raw = compose.carried_text(compose.load_services(text), service)
-    required = compose.required_variables(raw)
-    filled = {}
-    for var in compose.variables_without_default(raw):
-        must = var in required
-        question = f"The compose file {'needs' if must else 'uses'} ${{{var}}} with no default; value"
-        filled[var] = (ask.secret(question, must) if ask.looks_secret(var) else
-                       ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None))
-    svc = compose.load_services(compose.substitute(text, filled))[service]
-    use_published_image(service, svc, source)
-    spec = compose.to_spec(service, svc)
+    quick = ask.choose(f"{service}: how to set it up", DEFAULT_ADVANCED, always=True) == DEFAULT_ADVANCED[0]
+    while True:  # 'Change answers' goes round again with every question shown
+        ask.QUICK = quick
+        raw = compose.carried_text(compose.load_services(text), service)
+        required = compose.required_variables(raw)
+        filled = {}
+        for var in compose.variables_without_default(raw):
+            must = var in required
+            question = f"The compose file {'needs' if must else 'uses'} ${{{var}}} with no default; value"
+            filled[var] = (ask.secret(question, must) if ask.looks_secret(var) else
+                           ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None))
+        svc = compose.load_services(compose.substitute(text, filled))[service]
+        use_published_image(service, svc, source)
+        spec = compose.to_spec(service, svc)
 
-    for item in spec["skipped"]:
-        ask.say(f"  NOT APPLIED: {item}. Add it yourself in Edit if the app really needs it.")
-    for note in spec["notes"]:
-        ask.say(f"  Note: {note}")
-    if spec["skipped"] and not ask.yes("Continue without those?", True):
-        return
+        for item in spec["skipped"]:
+            ask.say(f"  NOT APPLIED: {item}. Add it yourself in Edit if the app really needs it.")
+        for note in spec["notes"]:
+            ask.say(f"  Note: {note}")
+        if spec["skipped"] and not ask.yes("Continue without those?", True):
+            return
 
-    def name_ok(a):
-        return truenas.check_app_name(a) or (None if offline() or not truenas.app_exists(a)
-                                             else f"an app called {a} already exists")
-    app = ask.ask("App name", default_name if not name_ok(default_name) else "", name_ok)
-    spec["tag"] = pick_tag(spec, source)
-    appdir = fastdir = None
-    if spec["volumes"]:
-        style = ask.choose("Store this app's files as", list(STORAGE_LABELS.values()),
-                           default=STORAGE_LABELS[prefs["storage"]])
-        if style == STORAGE_LABELS["datasets"]:
-            parent = prefs.get("parent") or setup(offline(), {**prefs, "storage": "datasets"})["parent"]
-            appdir = ask.ask("App dataset", f"/mnt/{parent}/{app}", truenas.check_host_path)
-            fast = prefs.get("folders", {}).get("fast")
-            fastdir = f"/mnt/{fast}/{app}" if fast else None
-    storage = pick_storage(spec, appdir, prefs.get("folders"), fastdir)
-    on_nas = not offline()
-    if spec["ports"] and not on_nas:
-        ask.say("  Ports are not checked: this isn't the NAS.")
-    ports = pick_ports(spec, truenas.used_ports() if on_nas else set(), truenas.port_busy if on_nas else None)
-    uid, gid = prefs["uid"], prefs["gid"]
-    tz = "UTC" if offline() else truenas.timezone()
-    env = pick_env(spec, tz, uid, gid, {v for v in filled.values() if v})
-    # LinuxServer-style images start as root and switch to PUID/PGID themselves; forcing a user breaks them
-    image_switches_user = "PUID" in env or "PGID" in env
-    if image_switches_user:
-        ask.say(f"  The image switches to user {uid}:{gid} itself (PUID/PGID), so TrueNAS's user setting stays off.")
-    limits = prefs.get("limits")
-    if not ask.QUICK:
-        limits = pick_limits(limits, "Cap this app's CPU and RAM? (no limit: it may use all the NAS has)")
-    gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
-    values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
-                                  custom_user=not image_switches_user, limits=limits, gpu=gpu)
-    summary(app, spec, values)
+        def name_ok(a):
+            return truenas.check_app_name(a) or (None if offline() or not truenas.app_exists(a)
+                                                 else f"an app called {a} already exists")
+        app = ask.ask("App name", default_name if not name_ok(default_name) else "", name_ok)
+        spec["tag"] = pick_tag(spec, source)
+        appdir = fastdir = None
+        if spec["volumes"]:
+            style = ask.choose("Store this app's files as", list(STORAGE_LABELS.values()),
+                               default=STORAGE_LABELS[prefs["storage"]])
+            if style == STORAGE_LABELS["datasets"]:
+                parent = prefs.get("parent") or setup(offline(), {**prefs, "storage": "datasets"})["parent"]
+                appdir = ask.ask("App dataset", f"/mnt/{parent}/{app}", truenas.check_host_path)
+                fast = prefs.get("folders", {}).get("fast")
+                fastdir = f"/mnt/{fast}/{app}" if fast else None
+        storage = pick_storage(spec, appdir, prefs.get("folders"), fastdir)
+        on_nas = not offline()
+        if spec["ports"] and not on_nas:
+            ask.say("  Ports are not checked: this isn't the NAS.")
+        ports = pick_ports(spec, truenas.used_ports() if on_nas else set(), truenas.port_busy if on_nas else None,
+                           prefs.get("port_start", PORT_START))
+        uid, gid = prefs["uid"], prefs["gid"]
+        tz = "UTC" if offline() else truenas.timezone()
+        env = pick_env(spec, tz, uid, gid, {v for v in filled.values() if v})
+        # LinuxServer-style images start as root and switch to PUID/PGID themselves; forcing a user breaks them
+        image_switches_user = "PUID" in env or "PGID" in env
+        if image_switches_user:
+            ask.say(f"  The image switches to user {uid}:{gid} itself (PUID/PGID), so TrueNAS's user setting stays off.")
+        limits = prefs.get("limits")
+        if not ask.QUICK:
+            limits = pick_limits(limits, "Cap this app's CPU and RAM? (no limit: it may use all the NAS has)")
+        gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
+        values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
+                                      custom_user=not image_switches_user, limits=limits, gpu=gpu)
+        summary(app, spec, values)
 
-    if dry:
-        ask.flush()
-        print("\n--dry-run: this is what would be sent to TrueNAS:")
-        print(json.dumps(truenas.payload(app, ask.hide_secrets(values)), indent=2))
-        return
-    if not ask.yes("\nInstall it?"):
-        return
+        if dry:
+            ask.flush()
+            print("\n--dry-run: this is what would be sent to TrueNAS:")
+            print(json.dumps(truenas.payload(app, ask.hide_secrets(values)), indent=2))
+            return
+        picked = ask.choose(f"Install {app}?", [INSTALL, CHANGE, "Cancel"], default=INSTALL, always=True)
+        if picked == "Cancel":
+            return
+        if picked == INSTALL:
+            break
+        quick = False
     folders = [s for s, _, _ in storage if not s.startswith(IX_PREFIX)]
     missing = [f for f in folders if not os.path.isdir(f)]
     for own in (appdir, fastdir):
@@ -120,8 +128,8 @@ def run(args):
             missing.append(own)  # becomes the app's own dataset, created first
     if missing and ask.yes(f"Create missing datasets ({', '.join(sorted(missing))}), owned by {uid}:{gid}?", True):
         truenas.make_folders(missing, uid, gid)
-    for path in truenas.wrong_owner(folders, uid):
-        ask.say(f"  Warning: {path} isn't owned by user {uid}; the app may not be able to write there.")
+    for path in (f for f in folders if os.path.isdir(f) and f not in missing):
+        access.check_and_offer(path, uid, gid)
     ask.flush()
     print("Installing (pulling the image can take a few minutes)...")
     truenas.install(truenas.payload(app, values))

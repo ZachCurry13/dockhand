@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import apps, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import access, apps, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -463,6 +463,80 @@ class FolderTests(unittest.TestCase):
         got, seen = self.with_root(root, iter(["tank/", "media/", ".. ", "media/", "Use"]), browse.browse)
         self.assertEqual(got, os.path.join(root, "tank", "media"))
         self.assertIn("Movies/", seen[2])
+
+    def test_access_tested_as_the_app_user(self):
+        calls = []
+
+        def run(cmd, **kw):
+            calls.append(cmd)
+            return type("R", (), {"returncode": 0 if "-r" in cmd else 1})()
+        real = (os.geteuid, access.shutil.which)
+        os.geteuid, access.shutil.which = (lambda: 0), (lambda name: "/usr/bin/" + name)
+        try:
+            self.assertEqual(access.access("/mnt/tank/movies", 568, 568, run), "read only")
+        finally:
+            os.geteuid, access.shutil.which = real
+        self.assertEqual(calls[0][:5], ["setpriv", "--reuid=568", "--regid=568", "--clear-groups", "test"])
+        os.geteuid = lambda: 1000
+        try:
+            self.assertIsNone(access.access("/mnt/tank/movies", 568, 568, run))  # not root: can't test
+        finally:
+            os.geteuid = real[0]
+
+    def test_create_new_shared_folder(self):
+        root = self.fake_mnt()
+        made = []
+        real_ask, real_yes, real_check = ask.ask, ask.yes, truenas.check_host_path
+        ask.ask, ask.yes = (lambda q, default="", check=None, always=False: default), (lambda q, d=False: True)
+        truenas.check_host_path = lambda path: None  # the temporary tree isn't under /mnt
+        try:
+            got, _ = self.with_root(root, iter([browse.CREATE, "tank/", "Use"]), lambda: browse.pick_folder(
+                "Podcasts", ("podcasts",), create=lambda p: (made.append(p), os.makedirs(p)), near=root))
+        finally:
+            ask.ask, ask.yes, truenas.check_host_path = real_ask, real_yes, real_check
+        self.assertEqual(got, os.path.join(root, "tank", "podcasts"))
+        self.assertEqual(made, [got])
+
+    def test_acl_entry_added_and_everything_else_kept(self):
+        base = [{"tag": t, "perms": {"READ": True, "WRITE": w, "EXECUTE": True}, "default": d, "id": -1, "who": None}
+                for d in (False, True) for t, w in (("USER_OBJ", True), ("GROUP_OBJ", False), ("OTHER", False))]
+        new = access.with_user(base, 568)
+        self.assertEqual(new[:6], base)  # untouched, in order
+        added = {(e["tag"], e["default"]): e for e in new[6:]}
+        self.assertEqual(set(added), {("USER", False), ("MASK", False), ("USER", True), ("MASK", True)})
+        self.assertEqual(added[("USER", False)]["id"], 568)
+        self.assertTrue(all(e["perms"] == access.RWX for e in added.values()))
+        plain = access.with_user(base[:3], 568)  # no default entries: none are invented
+        self.assertFalse(any(e["default"] for e in plain))
+
+    def test_grant_refuses_nfsv4_and_sends_posix(self):
+        sent = []
+
+        def midclt(method, *p, **kw):
+            sent.append((method, p))
+            return {"acltype": kind, "acl": []} if method == "filesystem.getacl" else None
+        real, truenas.midclt = truenas.midclt, midclt
+        try:
+            kind = "NFS4"
+            self.assertIn("Edit Permissions", access.grant("/mnt/tank/m", 568))
+            kind = "POSIX1E"
+            self.assertIsNone(access.grant("/mnt/tank/m", 568))
+        finally:
+            truenas.midclt = real
+        method, (body,) = sent[-1]
+        self.assertEqual((method, body["acltype"], body["options"]), ("filesystem.setacl", "POSIX1E", {"recursive": False}))
+
+    def test_new_app_ports_come_from_the_range(self):
+        real = ask.ask
+        ask.ask = lambda q, default="", check=None, always=False: default
+        try:
+            got = questions.pick_ports({"ports": [(8080, 8080, "tcp"), (None, 9000, "tcp")]}, {31000},
+                                       lambda port, proto: port == 31001, start=31000)
+            kept = questions.pick_ports({"ports": [(8080, 8080, "tcp")]}, set())
+        finally:
+            ask.ask = real
+        self.assertEqual(got, [(31002, 8080, "tcp"), (31003, 9000, "tcp")])
+        self.assertEqual(kept, [(8080, 8080, "tcp")])  # edit keeps the current port as its default
 
     def test_setup_menu(self):
         root = self.fake_mnt()
