@@ -6,7 +6,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import apps, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import apps, browse, versions, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -433,16 +433,44 @@ class FolderTests(unittest.TestCase):
         for bad in ({"movies": "/etc"}, {"movies": "/mnt/a/../etc"}, {"fast": "/mnt/fast"}, {"movies": 3}, []):
             self.assertIsNotNone(settings.check({**base, "folders": bad}), bad)
 
-    def test_setup_menu(self):
-        answers = iter(["Movies: not set", "/mnt/tank/media/movies", "Done"])
-        real_choose, real_ask = ask.choose, ask.ask
-        ask.choose = lambda q, options, default=None, always=False: next(answers)
-        ask.ask = lambda q, default="", check=None, always=False: next(answers)
+    def fake_mnt(self):
+        root = tempfile.mkdtemp()
+        for d in ("tank/media/Movies", "tank/films", "tank/.system/movies", "tank/a/b/c/movies", "tank/ix-apps/movies"):
+            os.makedirs(os.path.join(root, d))
+        return root
+
+    def with_root(self, root, picks, call):
+        real = (browse.ROOT, ask.choose)
+        seen = []
+
+        def choose(q, options, default=None, always=False):
+            seen.append(options)
+            want = next(picks)
+            return next(o for o in options if o.startswith(want))
+        browse.ROOT, ask.choose = root, choose
         try:
-            got = folders.pick_folders(True, {"tv": "/mnt/tank/tv"}, lambda q, s: "")
+            return call(), seen
         finally:
-            ask.choose, ask.ask = real_choose, real_ask
-        self.assertEqual(got, {"tv": "/mnt/tank/tv", "movies": "/mnt/tank/media/movies"})
+            browse.ROOT, ask.choose = real
+
+    def test_find_matches_nearby_folders_and_skips_truenas_ones(self):
+        root = self.fake_mnt()
+        found = browse.find(("movies", "films"), root)
+        self.assertEqual(sorted(os.path.relpath(f, root) for f in found), ["tank/films", "tank/media/Movies"])
+
+    def test_browse_walks_in_and_out(self):
+        root = self.fake_mnt()
+        got, seen = self.with_root(root, iter(["tank/", "media/", ".. ", "media/", "Use"]), browse.browse)
+        self.assertEqual(got, os.path.join(root, "tank", "media"))
+        self.assertIn("Movies/", seen[2])
+
+    def test_setup_menu(self):
+        root = self.fake_mnt()
+        movies = os.path.join(root, "tank", "media", "Movies")
+        got, seen = self.with_root(root, iter(["Movies: not set", movies, "Done"]),
+                                   lambda: folders.pick_folders(True, {"tv": "/mnt/tank/tv"}, lambda q, s: ""))
+        self.assertEqual(got, {"tv": "/mnt/tank/tv", "movies": movies})
+        self.assertEqual(seen[1][-3:], [browse.BROWSE, browse.TYPE, browse.CLEAR])
 
 
 class UpdaterTests(unittest.TestCase):

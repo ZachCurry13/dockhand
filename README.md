@@ -44,7 +44,10 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
    - optional shared folders, each an existing `/mnt/...` folder: Data (one
      folder holding your media), Downloads, Movies, TV, Music, Books, Comics,
      Audiobooks, Podcasts, Photos and Backups, plus a fast-pool dataset for
-     caches and databases.
+     caches and databases. For each one Dockhand lists matching folders it
+     finds up to three levels under `/mnt` (`/mnt/<pool>/media/movies`), and
+     offers a folder browser or a typed path for anything else. Only folder
+     names are read; TrueNAS's own hidden folders are skipped.
 
    `dockhand setup` (or `--setup`) changes them later. A damaged settings
    file stops Dockhand with its name; it is never overwritten.

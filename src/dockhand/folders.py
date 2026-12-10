@@ -1,7 +1,7 @@
 """Shared folders picked once in setup (movies, downloads...) and which app folders they fill in."""
 import os
 
-from . import ask, truenas
+from . import ask, browse, truenas
 
 # key: (label, container folder names it fills in). Names come from a survey of ~200 self-hosted setups.
 SHARED = {
@@ -21,6 +21,9 @@ ALWAYS_ASK = ("/data", "/media")  # an app's own storage as often as your media:
 FAST = ("cache", "transcode")
 FAST_PATHS = ("/var/lib/postgresql/data", "/var/lib/postgresql", "/var/lib/mysql")
 DONE = "Done"
+# extra folder names to look for in setup, beyond the container names above
+SEARCH = {"data": ("data", "media"), "movies": ("films",), "tv": ("tv shows", "tv-shows", "tv_shows"),
+          "photos": ("pictures",), "books": ("ebooks",), "downloads": ("download",)}
 
 
 def shared_for(target, saved):
@@ -68,5 +71,5 @@ def pick_folders(offline, saved, pick_dataset):
             continue
         key, label = rows[i]
         default = folders.get(key) or (f"{folders['data']}/{key}" if folders.get("data") and key != "data" else "")
-        answer = ask.ask(f"{label} folder (/mnt/...; type none to clear)", default, path_check(offline), always=True)
-        folders[key] = "" if answer == "none" else answer
+        names = SHARED.get(key, ("", ()))[1] + SEARCH.get(key, ())
+        folders[key] = browse.pick_folder(label, names, folders.get(key, ""), default, path_check(offline))
