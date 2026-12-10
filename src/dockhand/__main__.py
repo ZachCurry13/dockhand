@@ -1,36 +1,19 @@
-"""Dockhand: GitHub link in, TrueNAS Custom App out."""
+"""Dockhand: GitHub link or image name in, TrueNAS Custom App out."""
 import argparse
 import json
 import os
 import shutil
 import sys
 
-from . import ask, compose, net, settings, truenas
+from . import __version__, ask, compose, settings, truenas
 from .compose import ComposeError
 from .net import NetError
-from .questions import STORAGE_LABELS, pick_env, pick_ports, pick_storage, pick_tag, setup, slug
+from .questions import STORAGE_LABELS, pick_env, pick_ports, pick_storage, pick_tag, setup
+from .source import get_compose, use_published_image
 from .settings import SettingsError
 from .truenas import IX_PREFIX, TrueNASError
 
 DEFAULT_ADVANCED = ["Default settings (ask only what Dockhand can't work out)", "Advanced settings (ask everything)"]
-
-
-def get_compose(args):
-    """Return (compose text, default app name, owner/repo or None)."""
-    if args.compose:
-        with open(args.compose, encoding="utf-8") as f:
-            return f.read(), slug(args.compose.rsplit("/", 1)[-1].split(".")[0]), None
-    link = args.link or ask.ask("GitHub link of the app (github.com/owner/repo)", always=True)
-    owner, repo, ref, path = net.parse_link(link)
-    if not path:
-        found = net.find_compose_files(owner, repo, ref)
-        if not found:
-            raise NetError("no compose file found in that repository")
-        path = ask.choose("Which compose file", found, always=True)
-    ask.say(f"Reading {owner}/{repo}: {path}")
-    if net.SIDE_RE.search(path):
-        ask.say("  This looks like a developer or test file. Check the project's README for its real setup.")
-    return net.fetch_file(owner, repo, ref, path), slug(repo), (owner, repo)
 
 
 def offline():
@@ -105,10 +88,7 @@ def run(args):
         filled[var] = (ask.secret(question, must) if ask.looks_secret(var) else
                        ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None))
     svc = compose.load_services(compose.substitute(text, filled))[service]
-    if isinstance(svc, dict) and svc.get("build") and not svc.get("image") and source:
-        svc["image"] = net.published_image(*source)
-        if svc["image"]:
-            ask.say(f"  The compose file builds {service} from source; using the published image {svc['image']}.")
+    use_published_image(service, svc, source)
     spec = compose.to_spec(service, svc)
 
     for item in spec["skipped"]:
@@ -171,7 +151,8 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="dockhand", description=__doc__)
-    parser.add_argument("link", nargs="?", help="GitHub repository or compose file link")
+    parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app)")
+    parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
     parser.add_argument("--compose", help="use a local compose file instead of a link")
     parser.add_argument("--dry-run", action="store_true", help="ask everything, install nothing, print the result")
     parser.add_argument("--setup", action="store_true", help="change the saved preferences")

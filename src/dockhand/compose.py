@@ -179,7 +179,7 @@ def to_spec(name, svc):
         notes.append("the compose file runs it as root; Dockhand uses the user you pick instead")
     if svc.get("env_file"):
         notes.append("env_file: values from that file are not included; add them as environment variables")
-    for key in ("healthcheck", "labels", "deploy", "extends", "sysctls", "ulimits"):
+    for key in ("healthcheck", "labels", "deploy", "extends", "sysctls", "ulimits", "tmpfs"):
         if svc.get(key):
             notes.append(f"{key}: is not carried over")
 

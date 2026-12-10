@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import compose, net, settings, truenas  # noqa: E402
+from dockhand import compose, net, registry, settings, source, truenas  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -275,19 +275,57 @@ class LinkTests(unittest.TestCase):
         self.assertFalse(net.SIDE_RE.search("docker/docker-compose.yml"))
 
     def test_published_image(self):
-        real = net.tag_exists
-        net.tag_exists = lambda image, tag: image == "owner/app"
+        real = registry.tag_exists
+        registry.tag_exists = lambda image, tag: image == "owner/app"
         try:
-            self.assertEqual(net.published_image("Owner", "App"), "owner/app")
-            net.tag_exists = lambda image, tag: None  # registry can't be checked
-            self.assertIsNone(net.published_image("o", "r"))
+            self.assertEqual(registry.published_image("Owner", "App"), "owner/app")
+            registry.tag_exists = lambda image, tag: None  # registry can't be checked
+            self.assertIsNone(registry.published_image("o", "r"))
         finally:
-            net.tag_exists = real
+            registry.tag_exists = real
+
+    def test_parse_image(self):
+        self.assertEqual(registry.parse_image("https://ghcr.io/ZachCurry13/SignalHop"), ("ghcr.io/zachcurry13/signalhop", "latest"))
+        self.assertEqual(registry.parse_image("docker pull nginx:1.27"), ("nginx", "1.27"))
+        self.assertEqual(registry.parse_image("host:5000/a/b:v2"), ("host:5000/a/b", "v2"))
+        for bad in ("not a link", "a/b:bad tag", "a/../b", "-rf/x"):
+            with self.assertRaises(net.NetError):
+                registry.parse_image(bad)
+
+    def test_compose_from_image(self):
+        real, said = registry.image_config, []
+        registry.image_config = lambda repo, tag: {"ExposedPorts": {"8989/tcp": {}, "7000-7010/udp": {}},
+                                                   "Volumes": {"/config": {}}, "Env": ["PATH=/bin", "S6_X=1", "A=$x"]}
+        real_say, source.ask.say = source.ask.say, lambda *a: said.extend(a)
+        try:
+            text = source.from_image("lscr.io/linuxserver/sonarr", "latest")
+        finally:
+            registry.image_config, source.ask.say = real, real_say
+        s = compose.to_spec("sonarr", compose.load_services(compose.substitute(text, {}))["sonarr"])
+        self.assertEqual((s["repository"], s["ports"], s["volumes"][0]["target"]), ("lscr.io/linuxserver/sonarr", [(None, 8989, "tcp")], "/config"))
+        self.assertEqual(s["env"], {"PUID": "", "PGID": ""})  # s6 image: switches user itself
+        self.assertTrue(any("7000-7010" in x for x in said))
+
+    def test_local_build_name_swapped_for_published_image(self):
+        real_exists, real_pub, real_say = registry.tag_exists, registry.published_image, source.ask.say
+        registry.tag_exists = lambda repo, tag: None  # signalhop:local is in no registry
+        registry.published_image = lambda o, r: "ghcr.io/o/r"
+        source.ask.say = lambda *a: None
+        try:
+            svc = {"build": ".", "image": "signalhop:local"}
+            source.use_published_image("app", svc, ("o", "r"))
+            self.assertEqual(svc["image"], "ghcr.io/o/r")
+            registry.tag_exists = lambda repo, tag: True  # a real published image stays
+            svc = {"build": ".", "image": "ghcr.io/o/r:1"}
+            source.use_published_image("app", svc, ("o", "r"))
+            self.assertEqual(svc["image"], "ghcr.io/o/r:1")
+        finally:
+            registry.tag_exists, registry.published_image, source.ask.say = real_exists, real_pub, real_say
 
     def test_registry_host(self):
-        self.assertEqual(net._registry("nginx"), ("registry-1.docker.io", "library/nginx"))
-        self.assertEqual(net._registry("linuxserver/plex"), ("registry-1.docker.io", "linuxserver/plex"))
-        self.assertEqual(net._registry("ghcr.io/a/b"), ("ghcr.io", "a/b"))
+        self.assertEqual(registry._registry("nginx"), ("registry-1.docker.io", "library/nginx"))
+        self.assertEqual(registry._registry("linuxserver/plex"), ("registry-1.docker.io", "linuxserver/plex"))
+        self.assertEqual(registry._registry("ghcr.io/a/b"), ("ghcr.io", "a/b"))
 
 
 class AskTests(unittest.TestCase):

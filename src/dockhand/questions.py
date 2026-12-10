@@ -1,7 +1,7 @@
 """The questions Dockhand asks: setup once, then per app."""
 import re
 
-from . import ask, net, truenas
+from . import ask, net, registry, truenas
 from .compose import ComposeError
 from .truenas import IX_PREFIX
 
@@ -61,7 +61,7 @@ def pick_tag(spec, source):
     if default == "latest" and source:
         release = net.latest_release(*source)
         for candidate in [release, release.lstrip("v")] if release else []:
-            if net.tag_exists(spec["repository"], candidate):
+            if registry.tag_exists(spec["repository"], candidate):
                 default = candidate
                 break
     if default == "latest":
@@ -70,7 +70,7 @@ def pick_tag(spec, source):
     def check(tag):
         if not re.match(r"^\w[\w.-]{0,127}$", tag):
             return "not a valid tag"
-        if tag != default and net.tag_exists(spec["repository"], tag) is False:
+        if tag != default and registry.tag_exists(spec["repository"], tag) is False:
             return f"{spec['repository']} has no tag {tag}"
         return None
     return ask.ask(f"Version tag for {spec['repository']}", default, check)

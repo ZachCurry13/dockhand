@@ -15,12 +15,6 @@ COMPOSE_RE = re.compile(r"^(docker-)?compose([._-][\w.-]+)?\.ya?ml$", re.I)
 SIDE_RE = re.compile(r"(^|[/._-])(tests?|e2e|dev|ci|examples?|hack|rootless|devcontainer|playwright|cypress|suites?"
                      r"|build|scripts|src|internal|benchmarks?)([/._-]|$)", re.I)  # listed last
 SETUP_DIRS = re.compile(r"^(docker|deploy(ment)?|compose|install(ation)?|contrib|setup|selfhost(ing|ed)?)$", re.I)
-MANIFESTS = ", ".join([
-    "application/vnd.oci.image.index.v1+json",
-    "application/vnd.docker.distribution.manifest.list.v2+json",
-    "application/vnd.docker.distribution.manifest.v2+json",
-    "application/vnd.oci.image.manifest.v1+json",
-])
 
 
 class NetError(Exception):
@@ -34,7 +28,15 @@ class TooBig(NetError):
 _down = False  # after one timeout, stop waiting on the rest
 
 
-def request(url, headers=None, method="GET"):
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None  # the 3xx comes back as a status with its Location header
+
+
+_no_redirect = urllib.request.build_opener(_NoRedirect)
+
+
+def request(url, headers=None, method="GET", follow=True):
     """Return (status, headers, body). HTTP errors come back as a status, not an exception."""
     global _down
     if _down:
@@ -43,7 +45,7 @@ def request(url, headers=None, method="GET"):
         raise NetError(f"refusing a non-https address: {url}")
     req = urllib.request.Request(url, method=method, headers={"User-Agent": "dockhand", **(headers or {})})
     try:
-        with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
+        with (urllib.request.urlopen if follow else _no_redirect.open)(req, timeout=TIMEOUT) as r:
             body = r.read(MAX_BYTES + 1)
             status, hdrs = r.status, r.headers
     except urllib.error.HTTPError as e:
@@ -103,13 +105,6 @@ def find_compose_files(owner, repo, ref):
     return sorted(paths, key=lambda p: (bool(SIDE_RE.search(p)), p.count("/"), len(p)))
 
 
-def published_image(owner, repo):
-    """The image a project publishes under its own name, when one exists; None otherwise."""
-    for image in (f"ghcr.io/{owner}/{repo}".lower(), f"{owner}/{repo}".lower()):
-        if tag_exists(image, "latest"):
-            return image
-    return None
-
 
 def fetch_file(owner, repo, ref, path):
     return get(f"{RAW}/{owner}/{repo}/{ref or 'HEAD'}/{urllib.parse.quote(path)}").decode("utf-8", "replace")
@@ -121,33 +116,3 @@ def latest_release(owner, repo):
     except NetError:
         return None
     return json.loads(body).get("tag_name") if status == 200 else None
-
-
-def _registry(repository):
-    first, _, rest = repository.partition("/")
-    if rest and ("." in first or ":" in first or first == "localhost"):
-        host, path = first, rest
-    else:
-        host, path = "registry-1.docker.io", repository if "/" in repository else f"library/{repository}"
-    return ("registry-1.docker.io" if host == "docker.io" else host), path
-
-
-def tag_exists(repository, tag):
-    """True or False if the registry says so, None if it can't be checked."""
-    host, path = _registry(repository)
-    url = f"https://{host}/v2/{path}/manifests/{urllib.parse.quote(tag)}"
-    try:
-        status, hdrs, _ = request(url, {"Accept": MANIFESTS}, "HEAD")
-        if status == 401:
-            auth = dict(re.findall(r'(\w+)="([^"]*)"', hdrs.get("WWW-Authenticate", "")))
-            if not auth.get("realm", "").startswith("https://"):
-                return None
-            query = urllib.parse.urlencode({k: auth[k] for k in ("service", "scope") if k in auth})
-            s, _, body = request(f"{auth['realm']}?{query}")
-            token = json.loads(body or b"{}").get("token") or json.loads(body or b"{}").get("access_token")
-            if s != 200 or not token:
-                return None
-            status, _, _ = request(url, {"Accept": MANIFESTS, "Authorization": f"Bearer {token}"}, "HEAD")
-    except (NetError, ValueError):
-        return None
-    return {200: True, 404: False}.get(status)

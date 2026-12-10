@@ -15,7 +15,7 @@ def say(*lines):
     if UI:
         _said.extend(str(line).strip("\n") for line in lines)
     else:
-        print(*lines)
+        print("\n".join(map(str, lines)))
 
 
 def flush():

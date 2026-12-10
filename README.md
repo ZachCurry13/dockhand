@@ -1,6 +1,6 @@
 # Dockhand
 
-TrueNAS helper scripts: give it a GitHub link, answer a few questions, and it
+TrueNAS helper scripts: give it a GitHub link or an image name, answer a few questions, and it
 installs the app as a normal TrueNAS **Custom App**, which can be changed later
 with **Edit** in the TrueNAS web page.
 
@@ -18,16 +18,23 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
    ```
    Or build `dist/dockhand.pyz` yourself with `make build` (see Developing)
    and copy it to the NAS.
-2. Run it:
+2. Optional, once: make `dockhand` a command (TrueNAS's root shell is zsh):
    ```sh
-   python3 dockhand.pyz
+   echo "alias dockhand='python3 /root/dockhand.pyz'" >> ~/.zshrc && source ~/.zshrc
    ```
-   It asks for the app's GitHub link first (or give the link after
-   `dockhand.pyz`). Questions show as dialog boxes when `whiptail` is on the
+   Check after a TrueNAS update that `dockhand --version` still works; if
+   not, repeat this step.
+3. Run it, with or without the link:
+   ```sh
+   dockhand https://github.com/<owner>/<repo>
+   dockhand ghcr.io/<owner>/<app>
+   ```
+   (or `python3 dockhand.pyz ...` without step 2). Without a link it asks
+   for one first. Questions show as dialog boxes when `whiptail` is on the
    system (TrueNAS 25.10 has it), and as typed prompts otherwise or when the
    screen is very narrow. It also works over SSH (`ssh -t root@<nas>`) from
    another computer or a phone terminal app.
-3. The first time, it asks three setup questions and saves the answers in
+4. The first time, it asks three setup questions and saves the answers in
    `~/.config/dockhand/settings.json` on the NAS:
    - where apps keep their files by default: **datasets** that Dockhand makes
      (`<parent>/<app>/<folder>`, owned by the app's user) or **ixVolumes**
@@ -37,13 +44,13 @@ Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
 
    `--setup` changes them later. A damaged settings file stops Dockhand
    with its name; it is never overwritten.
-4. Pick **Default settings** to accept every value Dockhand can work out
+5. Pick **Default settings** to accept every value Dockhand can work out
    itself; it then asks only what it can't (such as a password the compose
    file requires) and what needs a yes (such as settings it won't apply).
    **Advanced settings** asks everything, each with a default Enter takes.
    The storage style can be switched for one app, and any single
    folder can be pointed at an existing `/mnt/...` path (a media library, say).
-5. Check the summary and answer yes.
+6. Check the summary and answer yes.
 
 Add `--dry-run` to see what would be installed without installing anything,
 and `--compose <file>` to use a compose file that isn't on GitHub.
@@ -52,7 +59,12 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 - Finds the project's compose file (main file first; test and dev files last,
   with a warning when only those exist). In very large repositories it looks
   in the top folder and the usual setup folders (`docker`, `deploy`...).
-- When a service is only built from source, uses the image the project
+- With an image name, or a repository without a compose file, reads the
+  ports, folders and user handling the image itself declares (from the
+  registry; the image is not downloaded). Settings an image doesn't declare
+  can be added in **Edit**.
+- When a service is only built from source (or names an image that exists
+  only where it was built), uses the image the project
   publishes under its own name (`ghcr.io/<owner>/<repo>` or Docker Hub), if
   one exists. Services under `profiles:` (optional extras) are left out.
 - Pins the newest release as the version tag when the registry has it, instead
@@ -92,8 +104,10 @@ python3 -m venv .venv && .venv/bin/pip install pyyaml
 make test     # unit tests, no network
 make build    # tests, then dist/dockhand.pyz
 ```
-Source is in `src/dockhand/`: `compose.py` reads the compose file, `net.py`
-talks to GitHub and image registries, `truenas.py` builds the Custom App
-settings and calls `midclt`, `questions.py` holds the setup and per-app
-questions (`ask.py` the prompt helpers), `settings.py` keeps the saved
-preferences, and `__main__.py` runs the steps.
+Source is in `src/dockhand/`: `source.py` finds where the app comes from (a
+compose file, a repository or an image), `compose.py` reads the compose file,
+`net.py` talks to GitHub, `registry.py` to image registries, `truenas.py`
+builds the Custom App settings and calls `midclt`, `questions.py` holds the
+setup and per-app questions (`ask.py` the dialog boxes and prompts),
+`settings.py` keeps the saved preferences, and `__main__.py` runs the steps.
+The version is in `__init__.py`; bump it with each release tag.
