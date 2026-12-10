@@ -629,6 +629,50 @@ class ProgressTests(unittest.TestCase):
             progress.run_job([sys.executable, "-c", "import time; time.sleep(5)"], 0.3, io.StringIO())
 
 
+class DockerPullTests(unittest.TestCase):
+    @staticmethod
+    def fake(lines, status=200):
+        class Conn:
+            def __init__(self, path):
+                self.asked = None
+
+            def request(self, method, url):
+                Conn.url = url
+
+            def getresponse(self):
+                r = io.BytesIO(b"".join(json.dumps(m).encode() + b"\n" for m in lines))
+                r.status = status
+                return r
+        return Conn
+
+    def test_bar_counts_bytes_and_never_goes_back(self):
+        from dockhand import dockerpull
+        msgs = [{"id": "a", "status": "Downloading", "progressDetail": {"current": 50, "total": 100}},
+                {"id": "b", "status": "Downloading", "progressDetail": {"current": 0, "total": 300}},
+                {"id": "a", "status": "Download complete"},
+                {"id": "b", "status": "Downloading", "progressDetail": {"current": 300, "total": 300}},
+                {"status": "Status: Downloaded newer image for acme/app:1"}]
+        out = io.StringIO()
+        conn = self.fake(msgs)
+        self.assertTrue(dockerpull.pull("ghcr.io/acme/app", "1", out, conn))
+        self.assertIn("fromImage=ghcr.io%2Facme%2Fapp&tag=1", conn.url)
+        text = out.getvalue()
+        self.assertIn(" 50%", text)     # 50 of 100 bytes
+        self.assertNotIn(" 12%", text)  # the second layer appearing doesn't pull the bar back
+        self.assertIn("100%", text)
+
+    def test_errors_hand_over_to_truenas(self):
+        from dockhand import dockerpull
+        out = io.StringIO()
+        self.assertFalse(dockerpull.pull("ghcr.io/acme/private", "1", out, self.fake([{"error": "denied"}])))
+        self.assertFalse(dockerpull.pull("acme/app", "1", out, self.fake([], status=500)))
+        self.assertFalse(dockerpull.pull("acme/app; rm -rf /", "1", out, self.fake([])))
+
+        def broken(path):
+            raise FileNotFoundError(path)
+        self.assertFalse(dockerpull.pull("acme/app", "1", out, broken))
+
+
 class CompanionResumeTests(unittest.TestCase):
     def test_installed_companion_is_kept_with_its_password(self):
         real = (truenas.app_exists, truenas.midclt)

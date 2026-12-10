@@ -100,6 +100,11 @@ the data from the snapshot back. Snapshots stay until deleted in TrueNAS.
 A `latest` app can't get its old image back, only its data. Changing the
 version in `dockhand edit` takes the same snapshot.
 
+**Download progress.** Before TrueNAS installs or updates an app, Dockhand
+downloads the image through Docker and shows a progress bar with megabytes.
+TrueNAS then finds the image already there and shows its own status line.
+Images that need a login are left to TrueNAS, without the bar.
+
 **Apps that need other containers.** When the app depends on others
 (`depends_on`, such as a database or a cache), each becomes its own Custom
 App named `<app>-<service>`, installed first and checked to be running.

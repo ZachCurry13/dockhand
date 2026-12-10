@@ -1,9 +1,10 @@
 """Changing an installed app safely: snapshot its own datasets, apply, check it runs, offer the way back."""
 import os
 import socket
+import sys
 import time
 
-from . import access, ask, truenas
+from . import access, ask, dockerpull, truenas
 from .truenas import IX_PREFIX
 
 LOGS = "docker logs --tail 30 $(docker ps -aq --filter name={0} | head -1)"
@@ -33,6 +34,13 @@ def snapshot(name, cfg, stamp=None):
     return [f"{ds}@{snap}" for ds in sets]
 
 
+def fetch(values):
+    """Download the image first with a real progress bar (terminal only); TrueNAS then finds it already there."""
+    image = (values or {}).get("image") or {}
+    if sys.stdout.isatty() and dockerpull.pull(image.get("repository", ""), image.get("tag", "")):
+        print(f"  Downloaded {image['repository']}:{image['tag']}.")
+
+
 def restore(name, before, snaps):
     """Old settings back, data rolled back to the snapshots while the app is stopped, then started."""
     truenas.midclt("app.update", name, {"values": before}, job=True, timeout=1800)
@@ -58,6 +66,9 @@ def went_wrong(name, state, before, snaps):
 def save(name, cfg, before, snapshot=False):
     """Send new settings, check the app runs on them, offer the way back if not. True when the change is kept."""
     snaps = globals()["snapshot"](name, before) if snapshot else []
+    ask.flush()
+    if (cfg.get("image") or {}) != ((before or {}).get("image") or {}):
+        fetch(cfg)
     ask.say(f"Saving; TrueNAS restarts {name} and Dockhand waits for it (up to a few minutes)...")
     ask.flush()
     state = truenas.update_app(name, cfg)
@@ -71,7 +82,9 @@ def pull(name):
     """Pull a newer image for the same tag ('latest') and redeploy, with a snapshot first."""
     cfg = truenas.midclt("app.config", name)
     snaps = snapshot(name, cfg)
-    ask.say(f"Pulling the newer image for {name} and restarting it...")
+    ask.flush()
+    fetch(cfg)
+    ask.say(f"Restarting {name} on the newer image...")
     ask.flush()
     truenas.midclt("app.pull_images", name, {"redeploy": True}, job=True, timeout=1800)
     state = truenas.wait_running(name)
@@ -95,7 +108,8 @@ def install(app, values, storage, own_dirs, uid, gid):
     for path in (f for f in folders if os.path.isdir(f) and f not in missing):
         access.check_and_offer(path, uid, gid)
     ask.flush()
-    print("Installing (pulling the image can take a few minutes)...")
+    fetch(values)
+    print("Installing...")
     truenas.install(truenas.payload(app, values))
     return after_install(app, values)
 
