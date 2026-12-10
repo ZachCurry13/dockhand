@@ -1,5 +1,6 @@
 """Questions with defaults: whiptail boxes (like the Proxmox helper scripts) when available, plain prompts otherwise."""
 import getpass
+import json
 import shutil
 import subprocess
 import sys
@@ -110,3 +111,12 @@ def choose(question, options, default=None, always=False):
 
 def looks_secret(name):
     return any(word in name.upper() for word in SECRET_WORDS)
+
+
+def hide_secrets(values):
+    """A copy of TrueNAS values with secret-looking environment values replaced, for printing."""
+    shown = json.loads(json.dumps(values))
+    for e in shown.get("envs", []):
+        if looks_secret(e["name"]) and e["value"]:
+            e["value"] = "(hidden)"
+    return shown

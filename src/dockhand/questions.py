@@ -34,8 +34,25 @@ def setup(offline, current=None):
     uid = int(ask.ask("Run apps as user ID (568 is TrueNAS's apps user)", str(cur.get("uid", 568)), number))
     gid = int(ask.ask("Group ID", str(cur.get("gid", uid)), number))
     shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q))
+    limits = pick_limits(cur.get("limits"), "Cap CPU and RAM for every new app? (TrueNAS's default is no limit)")
     auto = ask.yes("Update Dockhand automatically when a new release is out?", cur.get("auto_update", True))
-    return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto}
+    return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto,
+            "limits": limits}
+
+
+def pick_limits(current, question):
+    """None (no limits) or {"cpus": n, "memory": MB}; TrueNAS's form suggests 2 CPUs and 4096 MB."""
+    if not ask.yes(question, bool(current)):
+        return None
+    cur = current or {"cpus": 2, "memory": 4096}
+    cpus = int(ask.ask("CPU limit (whole CPUs)", str(cur["cpus"]), positive, always=True))
+    memory = int(ask.ask("RAM limit in MB (an app that goes over it is stopped and restarted)",
+                         str(cur["memory"]), positive, always=True))
+    return {"cpus": cpus, "memory": memory}
+
+
+def positive(a):
+    return None if a.isdigit() and int(a) > 0 else "type a whole number above 0"
 
 
 OTHER = "Another dataset (type its name)"
@@ -142,3 +159,27 @@ def pick_env(spec, tz, uid, gid, typed_already):
         else:
             env[name] = value
     return env
+
+
+def summary(app, spec, values):
+    ask.say(f"\n=== {app} ===")
+    ask.say(f"Image     {spec['repository']}:{spec['tag']}")
+    for p in values["ports"]:
+        ask.say(f"Port      NAS {p['port_number']} -> container {p['container_port']}/{p['protocol']}")
+    for s in values["storage"]:
+        if s["type"] == "tmpfs":
+            ask.say(f"RAM dir   {s['mount_path']} (up to {s['tmpfs_config']['size']} MiB, emptied on restart)")
+            continue
+        where = (s["host_path_config"]["path"] if s["type"] == "host_path"
+                 else f"ixVolume {s['ix_volume_config']['dataset_name']}")
+        ask.say(f"Folder    {where} -> {s['mount_path']}{' (read-only)' if s['read_only'] else ''}")
+    for e in values["envs"]:
+        shown = "(hidden)" if ask.looks_secret(e["name"]) and e["value"] else e["value"]
+        ask.say(f"Env       {e['name']}={shown}")
+    who = f"{values['run_as']['user']}:{values['run_as']['group']}"
+    if not values["run_as_custom_user"]:
+        who = f"set by the image from PUID/PGID ({who})"
+    ask.say(f"User      {who}   Restart: unless stopped")
+    lim = values["resources"].get("limits")
+    gpu = "   GPU: Intel/AMD passed through" if values["resources"]["gpus"]["use_all_gpus"] else ""
+    ask.say("Limits    " + (f"{lim['cpus']} CPUs, {lim['memory']} MB RAM" if lim else "none") + gpu)

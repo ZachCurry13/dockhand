@@ -1,17 +1,20 @@
 """Read one service of a compose file into a plain spec, and list what Dockhand won't apply."""
 import json
 import re
-import shlex
 
 # groups: 1 name, 2 ":", 3 "-" (default) or "?" (required), 4 default or message, 5 bare $NAME
 VAR_RE = re.compile(r"\$\$|\$\{(\w+)(?:(:?)([-?])([^}]*))?\}|\$(\w+)")
 # the service keys to_spec reads; variables elsewhere (healthcheck, labels...) never reach TrueNAS
 CARRIED = ("image", "ports", "volumes", "environment", "command", "entrypoint")
 DOCKER_SOCKET = "/var/run/docker.sock"
+GPU_DEVICE = "/dev/dri"  # Intel and AMD graphics; TrueNAS passes them with its GPU switch
 
 
 class ComposeError(Exception):
     pass
+
+
+from .parse import as_list, parse_env, parse_port, parse_tmpfs, parse_volume, port_number  # noqa: E402,F401
 
 
 def variables_without_default(text):
@@ -82,65 +85,8 @@ def split_image(image):
     return image, "latest"
 
 
-def port_number(value, what):
-    try:
-        n = int(str(value).strip())
-    except ValueError:
-        raise ComposeError(f"{what} {value!r} is not a port number")
-    if not 1 <= n <= 65535:
-        raise ComposeError(f"{what} {n} is outside 1-65535")
-    return n
-
-
-def parse_port(p):
-    """Return (host port or None, container port, protocol). A bind address is dropped."""
-    if isinstance(p, dict):
-        host = p.get("published")
-        return (port_number(host, "host port") if host not in (None, "") else None,
-                port_number(p.get("target"), "container port"), str(p.get("protocol", "tcp")))
-    s, proto = str(p), "tcp"
-    if "/" in s:
-        s, proto = s.rsplit("/", 1)
-    parts = s.split(":")
-    host, cont = (None, parts[0]) if len(parts) == 1 else (parts[-2], parts[-1])
-    if "-" in cont or (host and "-" in host):
-        raise ComposeError(f"port range {p} is not supported; add those ports by hand in Edit")
-    if proto not in ("tcp", "udp"):
-        raise ComposeError(f"port {p} uses protocol {proto}")
-    return (port_number(host, "host port") if host else None), port_number(cont, "container port"), proto
-
-
-def parse_volume(v):
-    """Return (source or None, container path, read only). No source means an anonymous volume."""
-    if isinstance(v, dict):
-        if v.get("type", "volume") not in ("bind", "volume"):
-            raise ComposeError(f"volume type {v.get('type')} is not supported")
-        return v.get("source") or None, str(v["target"]), bool(v.get("read_only"))
-    parts = str(v).split(":")
-    if len(parts) == 1:
-        return None, parts[0], False
-    return parts[0], parts[1], len(parts) > 2 and "ro" in parts[2].split(",")
-
-
-def parse_env(env):
-    if env is None:
-        return {}
-    if isinstance(env, list):
-        out = {}
-        for item in env:
-            key, sep, value = str(item).partition("=")
-            out[key.strip()] = value if sep else ""
-        return out
-    if isinstance(env, dict):
-        return {str(k): "" if v is None else str(v).lower() if isinstance(v, bool) else str(v)
-                for k, v in env.items()}
-    raise ComposeError("environment: is neither a list nor a map")
-
-
-def as_list(value):
-    if value in (None, ""):
-        return []
-    return shlex.split(value) if isinstance(value, str) else [str(x) for x in value]
+def as_tmpfs_list(value):
+    return [] if not value else [value] if isinstance(value, str) else list(value)
 
 
 def to_spec(name, svc):
@@ -159,8 +105,12 @@ def to_spec(name, svc):
         skipped.append("privileged mode (full control of the NAS)")
     for cap in svc.get("cap_add") or []:
         skipped.append(f"extra capability {cap}")
+    gpu = False
     for dev in svc.get("devices") or []:
-        skipped.append(f"device {dev}")
+        if str(dev.get("source", "") if isinstance(dev, dict) else dev).startswith(GPU_DEVICE):
+            gpu = True  # offered as TrueNAS's GPU switch instead of a raw device
+        else:
+            skipped.append(f"device {dev}")
     if svc.get("network_mode") == "host":
         skipped.append("host networking (the app shares the NAS's network)")
     for key in ("pid", "ipc"):
@@ -179,12 +129,16 @@ def to_spec(name, svc):
         notes.append("the compose file runs it as root; Dockhand uses the user you pick instead")
     if svc.get("env_file"):
         notes.append("env_file: values from that file are not included; add them as environment variables")
-    for key in ("healthcheck", "labels", "deploy", "extends", "sysctls", "ulimits", "tmpfs"):
+    for key in ("healthcheck", "labels", "deploy", "extends", "sysctls", "ulimits"):
         if svc.get(key):
             notes.append(f"{key}: is not carried over")
 
+    tmpfs = [parse_tmpfs(t) for t in as_tmpfs_list(svc.get("tmpfs"))]
     volumes = []
     for v in svc.get("volumes") or []:
+        if isinstance(v, dict) and v.get("type") == "tmpfs":
+            tmpfs.append(parse_tmpfs(v))
+            continue
         source, target, ro = parse_volume(v)
         if source and source.rstrip("/") == DOCKER_SOCKET:
             skipped.append("Docker socket mount (gives the app control of every container)")
@@ -202,6 +156,8 @@ def to_spec(name, svc):
         "entrypoint": as_list(svc.get("entrypoint")),
         "tty": bool(svc.get("tty")),
         "stdin": bool(svc.get("stdin_open")),
+        "tmpfs": tmpfs,
+        "gpu": gpu,
         "skipped": skipped,
         "notes": notes,
     }

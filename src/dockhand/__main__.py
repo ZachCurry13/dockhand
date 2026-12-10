@@ -5,10 +5,10 @@ import os
 import shutil
 import sys
 
-from . import __version__, ask, compose, settings, truenas, updater
+from . import __version__, apps, ask, compose, settings, truenas, updater
 from .compose import ComposeError
 from .net import NetError
-from .questions import STORAGE_LABELS, pick_env, pick_ports, pick_storage, pick_tag, setup
+from .questions import STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup, summary
 from .source import get_compose, use_published_image
 from .settings import SettingsError
 from .truenas import IX_PREFIX, TrueNASError
@@ -32,32 +32,6 @@ def get_settings(args):
         settings.save(chosen)
         ask.say(f"  Saved to {settings.PATH}")
     return chosen
-
-
-def summary(app, spec, values):
-    ask.say(f"\n=== {app} ===")
-    ask.say(f"Image     {spec['repository']}:{spec['tag']}")
-    for p in values["ports"]:
-        ask.say(f"Port      NAS {p['port_number']} -> container {p['container_port']}/{p['protocol']}")
-    for s in values["storage"]:
-        where = (s["host_path_config"]["path"] if s["type"] == "host_path"
-                 else f"ixVolume {s['ix_volume_config']['dataset_name']}")
-        ask.say(f"Folder    {where} -> {s['mount_path']}{' (read-only)' if s['read_only'] else ''}")
-    for e in values["envs"]:
-        shown = "(hidden)" if ask.looks_secret(e["name"]) and e["value"] else e["value"]
-        ask.say(f"Env       {e['name']}={shown}")
-    who = f"{values['run_as']['user']}:{values['run_as']['group']}"
-    if not values["run_as_custom_user"]:
-        who = f"set by the image from PUID/PGID ({who})"
-    ask.say(f"User      {who}   Restart: unless stopped")
-
-
-def hide_secrets(values):
-    shown = json.loads(json.dumps(values))
-    for e in shown["envs"]:
-        if ask.looks_secret(e["name"]) and e["value"]:
-            e["value"] = "(hidden)"
-    return shown
 
 
 def run(args):
@@ -124,14 +98,18 @@ def run(args):
     image_switches_user = "PUID" in env or "PGID" in env
     if image_switches_user:
         ask.say(f"  The image switches to user {uid}:{gid} itself (PUID/PGID), so TrueNAS's user setting stays off.")
+    limits = prefs.get("limits")
+    if not ask.QUICK:
+        limits = pick_limits(limits, "Cap this app's CPU and RAM? (no limit: it may use all the NAS has)")
+    gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
     values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
-                                  custom_user=not image_switches_user)
+                                  custom_user=not image_switches_user, limits=limits, gpu=gpu)
     summary(app, spec, values)
 
     if dry:
         ask.flush()
         print("\n--dry-run: this is what would be sent to TrueNAS:")
-        print(json.dumps(truenas.payload(app, hide_secrets(values)), indent=2))
+        print(json.dumps(truenas.payload(app, ask.hide_secrets(values)), indent=2))
         return
     if not ask.yes("\nInstall it?"):
         return
@@ -164,9 +142,10 @@ def auto_update(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="dockhand", description=__doc__,
-                                     epilog="Commands: dockhand <link>, dockhand setup, dockhand update, "
-                                            "dockhand version, dockhand help")
-    parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app)")
+                                     epilog="Commands: dockhand <link>, dockhand list, dockhand edit <app>, dockhand check, "
+                                            "dockhand setup, dockhand update, dockhand version, dockhand help")
+    parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app), or a command")
+    parser.add_argument("target", nargs="?", help="for edit: the app's number from dockhand list, or its name")
     parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
     parser.add_argument("--compose", help="use a local compose file instead of a link")
     parser.add_argument("--dry-run", action="store_true", help="ask everything, install nothing, print the result")
@@ -194,8 +173,19 @@ def main():
         import yaml  # noqa: F401
     except ImportError:
         sys.exit("Python's YAML library (PyYAML) is missing.")
+    if args.link in ("list", "edit", "check") and offline():
+        sys.exit(f"dockhand {args.link} works on the NAS only.")
+    if args.link == "edit" and not args.target:
+        sys.exit("Which app? dockhand edit <number or name> (dockhand list shows them)")
     try:
-        run(args)
+        if args.link == "list":
+            apps.listing(args.dry_run)
+        elif args.link == "edit":
+            apps.edit(args.target, args.dry_run)
+        elif args.link == "check":
+            apps.check()
+        else:
+            run(args)
         ask.flush()
     except (ComposeError, NetError, TrueNASError, SettingsError, OSError) as e:
         ask.flush()

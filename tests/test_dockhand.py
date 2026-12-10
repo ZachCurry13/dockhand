@@ -4,7 +4,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
-from dockhand import ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
+from dockhand import apps, ask, compose, folders, net, questions, registry, settings, source, truenas, updater  # noqa: E402
 from dockhand.compose import ComposeError  # noqa: E402
 
 # Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
@@ -17,6 +17,11 @@ FORM_STORAGE_KEYS = {"host_path_config", "mount_path", "read_only", "type"}
 FORM_IMAGE_KEYS = {"pull_policy", "repository", "tag"}
 # ix_volume_config fields from `midclt call catalog.get_app_details ix-app` on TrueNAS 25.10
 FORM_IX_VOLUME_KEYS = {"acl_enable", "dataset_name", "acl_entries"}
+# resources and tmpfs_config fields from `catalog.get_app_details ix-app` on TrueNAS 25.10
+FORM_RESOURCES_KEYS = {"enable_resource_limits", "limits", "gpus"}
+FORM_LIMITS_KEYS = {"cpus", "memory"}
+FORM_GPUS_KEYS = {"use_all_gpus", "kfd_device_exists", "nvidia_gpu_selection"}
+FORM_TMPFS_KEYS = {"size"}
 
 SAMPLE = """
 services:
@@ -475,6 +480,115 @@ class UpdaterTests(unittest.TestCase):
             tag, now, files, said = self.run_update(body, sums_for, started)
             self.assertEqual((tag, now, files), (None, b"old copy", ["dockhand.pyz"]))
             self.assertIn("carrying on", said[0])
+
+
+class ResourceTests(unittest.TestCase):
+    def test_ram_folders_gpu_and_limits(self):
+        text = """
+services:
+  web:
+    image: acme/web:1
+    devices: ["/dev/dri:/dev/dri", "/dev/ttyUSB0"]
+    tmpfs: ["/tmp/hls:size=256M", "/run"]
+    volumes: [{type: tmpfs, target: /cache, tmpfs: {size: 1073741824}}]
+"""
+        spec = compose.to_spec("web", compose.load_services(text)["web"])
+        self.assertEqual(spec["tmpfs"], [("/tmp/hls", 256), ("/run", 500), ("/cache", 1024)])
+        self.assertTrue(spec["gpu"])
+        self.assertEqual(spec["skipped"], ["device /dev/ttyUSB0"])
+        v = truenas.build_values(spec, tz="UTC", uid=568, gid=568, ports=[], storage=[], env={},
+                                 limits={"cpus": 4, "memory": 8192}, gpu=True)
+        res = v["resources"]
+        self.assertEqual((set(res), set(res["limits"]), set(res["gpus"])),
+                         (FORM_RESOURCES_KEYS, FORM_LIMITS_KEYS, FORM_GPUS_KEYS))
+        self.assertTrue(res["enable_resource_limits"] and res["gpus"]["use_all_gpus"])
+        self.assertEqual(set(v["storage"][0]["tmpfs_config"]), FORM_TMPFS_KEYS)
+        plain = truenas.build_values(spec, tz="UTC", uid=1, gid=1, ports=[], storage=[], env={})["resources"]
+        self.assertEqual((plain["enable_resource_limits"], "limits" in plain), (False, False))
+
+    def test_limits_setting_checked(self):
+        base = {"storage": "ixvolume", "uid": 568, "gid": 568}
+        self.assertIsNone(settings.check({**base, "limits": None}))
+        self.assertIsNone(settings.check({**base, "limits": {"cpus": 2, "memory": 4096}}))
+        for bad in ({"cpus": 0, "memory": 1}, {"cpus": "2", "memory": 1}, {"cpus": True, "memory": 1}, 5):
+            self.assertIsNotNone(settings.check({**base, "limits": bad}))
+
+
+class AppsTests(unittest.TestCase):
+    QUERY = [{"name": "plex", "state": "RUNNING", "metadata": {"name": "plex"}, "human_version": "1.3.30"},
+             {"name": "kuma", "state": "RUNNING", "metadata": {"name": "ix-app"}, "human_version": "1.4.11"}]
+
+    def config(self):
+        return {"image": {"repository": "louislam/uptime-kuma", "tag": "1.23.0", "pull_policy": "missing"},
+                "ports": [{"port_number": 3001, "container_port": 3001, "protocol": "tcp"}],
+                "envs": [{"name": "API_KEY", "value": "s3cret"}], "storage": [{"type": "host_path"}],
+                "resources": {"enable_resource_limits": False,
+                              "gpus": {"use_all_gpus": False, "kfd_device_exists": False, "nvidia_gpu_selection": {}}}}
+
+    def run_edit(self, choices, answers, yeses, pick="kuma"):
+        sent, cfg = [], self.config()
+
+        def midclt(method, *params, **kw):
+            sent.append((method, params))
+            return {"app.query": self.QUERY, "app.config": cfg}.get(method)
+        real = (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tags, registry.tag_exists,
+                ask.choose, ask.ask, ask.yes)
+        truenas.midclt, truenas.used_ports, truenas.port_busy = midclt, lambda: {3001, 8080}, lambda p, proto: False
+        registry.tags, registry.tag_exists = lambda r: ["1.22.0", "1.23.4", "2.0.0-beta", "latest"], lambda r, t: True
+        choices, answers, yeses = iter(choices), iter(answers), iter(yeses)
+        def choose(q, options, default=None, always=False):
+            want = next(choices)
+            return next(o for o in options if o.startswith(want))
+
+        def answer(q, default="", check=None, always=False):
+            a = next(answers) or default
+            if check and check(a):
+                raise ValueError(check(a))  # a real prompt would ask again
+            return a
+        ask.choose, ask.ask = choose, answer
+        ask.yes = lambda q, default=False: next(yeses)
+        try:
+            changes = apps.edit(pick)
+        finally:
+            (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tags, registry.tag_exists,
+             ask.choose, ask.ask, ask.yes) = real
+        ask.flush()
+        return changes, sent, cfg
+
+    def test_numbers_follow_names_and_catalog_apps_are_refused(self):
+        rows = sorted([{"name": "plex", "custom": False}, {"name": "kuma", "custom": True}], key=lambda a: a["name"])
+        self.assertEqual(apps.find("1", rows)["name"], "kuma")
+        self.assertIsNone(apps.find("3", rows))
+        with self.assertRaises(truenas.TrueNASError):
+            self.run_edit([], [], [], pick="plex")
+
+    def test_edit_sends_whole_config_with_only_the_changes(self):
+        choices = ["Version", "Ports", "CPU and RAM", "GPU", "Save"]
+        answers = ["", "8081", "4", "8192"]  # Enter takes the suggested 1.23.4; port 8081; 4 CPUs, 8192 MB
+        changes, sent, cfg = self.run_edit(choices, answers, [True, True, True])
+        self.assertEqual(len(changes), 4)
+        method, (name, body) = sent[-1]
+        self.assertEqual((method, name), ("app.update", "kuma"))
+        values = body["values"]
+        self.assertEqual(values["image"]["tag"], "1.23.4")
+        self.assertEqual(values["ports"][0]["port_number"], 8081)
+        self.assertEqual(values["resources"]["limits"], {"cpus": 4, "memory": 8192})
+        self.assertTrue(values["resources"]["enable_resource_limits"] and values["resources"]["gpus"]["use_all_gpus"])
+        self.assertEqual((values["envs"], values["storage"]), (self.config()["envs"], self.config()["storage"]))
+
+    def test_used_port_refused_and_leaving_sends_nothing(self):
+        with self.assertRaisesRegex(ValueError, "another app"):
+            self.run_edit(["Ports"], ["8080"], [])
+        changes, sent, _ = self.run_edit(["Leave"], [], [])
+        self.assertIsNone(changes)
+        self.assertNotIn("app.update", [m for m, _ in sent])
+
+    def test_newer_tag_keeps_the_shape(self):
+        tags = ["1.9.0", "1.10.0", "1.10.0-alpine", "v2.0.0", "latest", "2.0"]
+        self.assertEqual(registry.newer_tag("1.9.0", tags), "1.10.0")
+        self.assertEqual(registry.newer_tag("1.9.0-alpine", tags), "1.10.0-alpine")
+        self.assertIsNone(registry.newer_tag("latest", tags))
+        self.assertIsNone(registry.newer_tag("1.10.0", tags))
 
 
 if __name__ == "__main__":

@@ -98,3 +98,26 @@ def image_config(repository, tag):
         return (json.loads(body).get("config") or {}) if status == 200 else None
     except (NetError, ValueError, AttributeError, TypeError):
         return None
+
+
+def tags(repository):
+    """The tags a registry lists for an image, or None when it can't be read."""
+    try:
+        # shortcut: first page only (up to 1000 tags), enough for a newer-version check; follow Link pages if not
+        status, _, body = _call(repository, "tags/list?n=1000", "application/json")
+        found = json.loads(body).get("tags") if status == 200 else None
+    except (NetError, ValueError, AttributeError):
+        return None
+    return [t for t in found if isinstance(t, str)] if isinstance(found, list) else None
+
+
+def newer_tag(current, available):
+    """The highest tag shaped like the current one (v1.2.3 vs v1.10.0, 2.1-alpine vs 2.3-alpine) above it, or None."""
+    shape = re.sub(r"\d+", "N", current)
+    if "N" not in shape:
+        return None  # 'latest', 'stable' and the like have no order
+
+    def key(tag):
+        return tuple(int(n) for n in re.findall(r"\d+", tag))
+    same = [t for t in available if re.sub(r"\d+", "N", t) == shape and key(t) > key(current)]
+    return max(same, key=key, default=None)

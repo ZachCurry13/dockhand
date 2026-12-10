@@ -1,4 +1,4 @@
-"""Preferences asked once and kept on the NAS: storage style, parent dataset, user ID, shared folders.
+"""Preferences asked once and kept on the NAS: storage style, parent dataset, user ID, shared folders, limits.
 Unknown keys are kept and ignored, so older and newer copies can share one file."""
 import json
 import os
@@ -39,6 +39,11 @@ def check(data):
         return "parent must be a dataset like pool/appdata"
     if not isinstance(data.get("auto_update", True), bool):
         return "auto_update must be true or false"
+    limits = data.get("limits")
+    if limits is not None and not (isinstance(limits, dict) and all(
+            isinstance(limits.get(k), int) and not isinstance(limits.get(k), bool) and limits[k] > 0
+            for k in ("cpus", "memory"))):
+        return "limits must be null or whole numbers for cpus and memory"
     shared = data.get("folders", {})
     if not isinstance(shared, dict) or not all(isinstance(v, str) for v in shared.values()):
         return "folders must map names to paths"

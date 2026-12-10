@@ -40,7 +40,16 @@ def storage_item(source, target, ro):
             "host_path_config": {"acl_enable": False, "path": source}}
 
 
-def build_values(spec, *, tz, uid, gid, ports, storage, env, custom_user=True):
+def resources(limits=None, gpu=False):
+    """limits: {"cpus": n, "memory": MB} or None for no limits (TrueNAS's default). gpu: pass Intel/AMD GPUs."""
+    out = {"enable_resource_limits": bool(limits),
+           "gpus": {"use_all_gpus": bool(gpu), "kfd_device_exists": False, "nvidia_gpu_selection": {}}}
+    if limits:
+        out["limits"] = {"cpus": int(limits["cpus"]), "memory": int(limits["memory"])}
+    return out
+
+
+def build_values(spec, *, tz, uid, gid, ports, storage, env, custom_user=True, limits=None, gpu=False):
     """ports: [(host, container, proto)]; storage: [(source, container path, read only)]."""
     return {
         "TZ": tz,
@@ -54,7 +63,10 @@ def build_values(spec, *, tz, uid, gid, ports, storage, env, custom_user=True):
         "devices": [],
         "ports": [{"bind_mode": "published", "container_port": c, "port_number": h,
                    "protocol": proto, "host_ips": []} for h, c, proto in ports],
-        "storage": [storage_item(source, target, ro) for source, target, ro in storage],
+        "storage": [storage_item(source, target, ro) for source, target, ro in storage]
+        + [{"type": "tmpfs", "mount_path": path, "read_only": False, "tmpfs_config": {"size": size}}
+           for path, size in spec.get("tmpfs", [])],
+        "resources": resources(limits, gpu),
         "restart_policy": "unless-stopped",
         "run_as_custom_user": custom_user,
         "run_as": {"user": uid, "group": gid},

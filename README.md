@@ -69,12 +69,27 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 ## Commands
 ```sh
 dockhand <GitHub link or image>   # install an app
-dockhand setup                    # change saved settings and shared folders
+dockhand list                     # installed apps, numbered; pick one to edit
+dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
+dockhand check                    # newer versions for Custom Apps with a pinned version
+dockhand setup                    # change saved settings, shared folders and default limits
 dockhand update                   # update Dockhand now
 dockhand version                  # show the version
 dockhand help                     # also -h or --help
 ```
-Options: `--dry-run` (show what would be installed), `--compose <file>`
+`edit` only changes Custom Apps; catalog apps (Plex, Immich, …) keep their own
+Edit page in TrueNAS. Folders are changed there too. `edit` reads the app's
+current settings, changes what was picked and sends the whole set back, then
+TrueNAS restarts the app.
+
+**CPU, RAM and GPU.** TrueNAS starts apps with no limit, so one app can use all
+the CPU and RAM the NAS has. `dockhand setup` can set a default cap for new
+apps, and Advanced settings ask per app. An app that goes over its RAM cap is
+stopped and restarted, so leave room. When a compose file asks for the graphics
+chip (`/dev/dri`), Dockhand offers TrueNAS's Intel/AMD GPU switch instead.
+RAM folders (`tmpfs:`) are carried over with their size.
+
+Options: `--dry-run` (show what would be installed or changed), `--compose <file>`
 (a compose file that isn't on GitHub), `--no-update` (skip the update check
 this once).
 
@@ -116,8 +131,8 @@ step 1 once.
 - Installs it with TrueNAS's own `midclt` as a Custom App (`ix-app`).
 
 ## What it won't do
-- Overwrite an app that already exists.
-- Turn on privileged mode, extra capabilities, devices, host networking or a
+- Overwrite an app that already exists, or change catalog apps.
+- Turn on privileged mode, extra capabilities, devices (other than the GPU), host networking or a
   Docker socket mount, or keep a port bound to one address (such as
   `127.0.0.1`). It names each one it skipped; add them in **Edit** if
   the app really needs them.
