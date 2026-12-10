@@ -19,6 +19,22 @@ def find(services, main):
     return found
 
 
+def app_name(app, dep):
+    return f"{app}-{dep}"[:40].rstrip("-")
+
+
+def installed_envs(app, needs):
+    """Companions already installed (an earlier try stopped half-way): {app name: {env name: value}}.
+    They are kept as they are, and their settings (the database password) are reused."""
+    out = {}
+    for dep in needs:
+        name = app_name(app, dep)
+        if truenas.app_exists(name):
+            envs = (truenas.midclt("app.config", name) or {}).get("envs") or []
+            out[name] = {e["name"]: e.get("value", "") for e in envs if "name" in e}
+    return out
+
+
 def network(app):
     return PREFIX + app
 
@@ -59,13 +75,15 @@ def repair(apps_configs):
                     "Restart apps that use it if they are stopped.")
 
 
-def plan(app, services, needs, prefs, own_dirs, tz, uid, gid, typed=frozenset()):
+def plan(app, services, needs, prefs, own_dirs, tz, uid, gid, typed=frozenset(), skip=()):
     """Questions for each companion; returns [(name, spec, values, storage, own dirs)]. No ports are published:
     companions are reached over the shared network only. typed: values already given (not asked again)."""
     appdir, fastdir = own_dirs
     out = []
     for dep in needs:
-        name = f"{app}-{dep}"[:40].rstrip("-")
+        name = app_name(app, dep)
+        if name in skip:
+            continue
         spec = compose.to_spec(dep, services[dep])
         for item in spec["skipped"]:
             ask.say(f"  {name}: NOT APPLIED: {item}.")

@@ -43,10 +43,21 @@ def run(args):
     quick = ask.choose(f"{service}: how to set it up", DEFAULT_ADVANCED, always=True) == DEFAULT_ADVANCED[0]
     while True:  # 'Change answers' goes round again with every question shown
         ask.QUICK = quick
+        def name_ok(a):
+            return truenas.check_app_name(a) or (None if offline() or not truenas.app_exists(a)
+                                                 else f"an app called {a} already exists")
+        app = ask.ask("App name", default_name if not name_ok(default_name) else "", name_ok)
+        kept = {} if offline() else companions.installed_envs(app, needs)
+        for name in kept:
+            ask.say(f"  {name} is already installed (an earlier try); Dockhand keeps it and uses its settings.")
+        known = {k: v for envs in kept.values() for k, v in envs.items()}
         raw = "\n".join(compose.carried_text(compose.load_services(text), s) for s in [service] + needs)
         required = compose.required_variables(raw)
         filled = {}
         for var in compose.variables_without_default(raw):
+            if known.get(var):
+                filled[var] = known[var]  # e.g. the database password it was first made with
+                continue
             if host_value(var):
                 filled[var] = host_value(var)
                 ask.say(f"  {var} = {filled[var]} (this NAS)")
@@ -71,10 +82,6 @@ def run(args):
         if spec["skipped"] and not ask.yes("Continue without those?", True):
             return
 
-        def name_ok(a):
-            return truenas.check_app_name(a) or (None if offline() or not truenas.app_exists(a)
-                                                 else f"an app called {a} already exists")
-        app = ask.ask("App name", default_name if not name_ok(default_name) else "", name_ok)
         spec["tag"] = pick_tag(spec, source)
         appdir = fastdir = None
         if spec["volumes"]:
@@ -105,8 +112,8 @@ def run(args):
         values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
                                       custom_user=not image_switches_user, limits=limits, gpu=gpu)
         extra = companions.plan(app, compose.load_services(compose.substitute(text, filled)), needs, prefs,
-                                (appdir, fastdir), tz, uid, gid, {v for v in filled.values() if v})
-        if extra:
+                                (appdir, fastdir), tz, uid, gid, {v for v in filled.values() if v}, kept)
+        if needs:
             values["networks"] = companions.joining(app, service)
         for name, cspec, cvalues, _, _ in extra:
             summary(name, cspec, cvalues)
@@ -123,7 +130,7 @@ def run(args):
         if picked == INSTALL:
             break
         quick = False
-    if extra and companions.ensure_network(companions.network(app)):
+    if needs and companions.ensure_network(companions.network(app)):
         ask.say(f"  Made the shared Docker network {companions.network(app)}.")
     for name, _, cvalues, cstorage, cdirs in extra:  # what the app needs runs first
         if updates.install(name, cvalues, cstorage, cdirs, uid, gid) != "RUNNING":

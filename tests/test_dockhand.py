@@ -608,6 +608,21 @@ services:
         self.assertEqual(set(values["networks"][0]), {"name", "config"})
 
 
+class CompanionResumeTests(unittest.TestCase):
+    def test_installed_companion_is_kept_with_its_password(self):
+        real = (truenas.app_exists, truenas.midclt)
+        truenas.app_exists = lambda name: name == "fam-db"
+        truenas.midclt = lambda method, *a: {"envs": [{"name": "POSTGRES_PASSWORD", "value": "first"}]}
+        try:
+            kept = companions.installed_envs("fam", ["db", "cache"])
+        finally:
+            truenas.app_exists, truenas.midclt = real
+        self.assertEqual(kept, {"fam-db": {"POSTGRES_PASSWORD": "first"}})
+        services = compose.load_services(CompanionTests.SERVICES)
+        out = companions.plan("fam", services, ["db"], {"folders": {}}, (None, None), "UTC", 568, 568, skip=kept)
+        self.assertEqual(out, [])  # nothing to install again
+
+
 class HostValueTests(unittest.TestCase):
     def test_nas_mac_from_default_route(self):
         d = tempfile.mkdtemp()
