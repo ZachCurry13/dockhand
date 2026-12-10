@@ -1,0 +1,43 @@
+"""Show a TrueNAS job's progress on one line while it runs, instead of a silent wait."""
+import os
+import re
+import shutil
+import subprocess
+import sys
+import threading
+import time
+
+KEEP = 65536  # characters of output kept for the result and error message
+
+
+def show(text, out=sys.stdout):
+    width = max(20, shutil.get_terminal_size().columns - 1)
+    out.write("\r" + text[:width].ljust(width))
+    out.flush()
+
+
+def run_job(cmd, timeout, out=sys.stdout):
+    """Run `midclt call -j ...`, showing each progress line as it comes. Returns what subprocess.run would."""
+    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    timer = threading.Timer(timeout, p.kill)
+    timer.start()
+    start, seen, buf = time.monotonic(), "", ""
+    try:
+        while True:
+            data = os.read(p.stdout.fileno(), 4096)
+            if not data:
+                break
+            text = data.decode("utf-8", "replace")
+            seen = (seen + text)[-KEEP:]
+            *parts, buf = re.split(r"[\r\n]", buf + text)  # progress bars redraw with \r
+            for part in (s.strip() for s in parts):
+                if part and not part.startswith(("{", "[", "null")):
+                    show(part, out)
+        p.wait()
+    finally:
+        timer.cancel()
+        show("", out)
+        out.write("\r")
+    if p.returncode and time.monotonic() - start >= timeout:
+        raise subprocess.TimeoutExpired(cmd, timeout)
+    return subprocess.CompletedProcess(cmd, p.returncode, seen, "" if not p.returncode else seen)

@@ -4,7 +4,10 @@ import os
 import re
 import socket
 import subprocess
+import sys
 import time
+
+from . import progress
 
 APP_NAME_RE = re.compile(r"^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$")
 ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
@@ -83,7 +86,8 @@ def payload(app_name, values):
 def midclt(method, *params, job=False, timeout=60):
     cmd = ["midclt", "call"] + (["-j"] if job else []) + [method] + [json.dumps(p) for p in params]
     try:
-        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        r = (progress.run_job(cmd, timeout) if job and sys.stdout.isatty()
+             else subprocess.run(cmd, capture_output=True, text=True, timeout=timeout))
     except subprocess.TimeoutExpired:
         raise TrueNASError(f"{method} took longer than {timeout} s")
     if r.returncode:

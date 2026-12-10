@@ -1,8 +1,10 @@
 import contextlib
 import io
 import os
+import subprocess
 import sys
 import tempfile
+import json
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -606,6 +608,25 @@ services:
         self.assertEqual(values["networks"], [{"name": "dockhand-fam", "config": {"aliases": ["db"]}}])
         self.assertEqual(storage[0][0], "/mnt/fast/fam-db/data")  # the database goes to fast storage
         self.assertEqual(set(values["networks"][0]), {"name", "config"})
+
+
+class ProgressTests(unittest.TestCase):
+    def test_job_progress_shown_and_result_kept(self):
+        import io
+        from dockhand import progress
+        script = ("import sys,time\nfor i in (10, 50, 100):\n    sys.stdout.write(f'Status: pulling {i}%\\r'); "
+                  "sys.stdout.flush()\nprint()\nprint('{\"ok\": 1}')")
+        out = io.StringIO()
+        r = progress.run_job([sys.executable, "-c", script], 30, out)
+        self.assertEqual((r.returncode, json.loads(r.stdout.strip().splitlines()[-1])), (0, {"ok": 1}))
+        self.assertIn("Status: pulling 50%", out.getvalue())
+        self.assertNotIn('"ok"', out.getvalue())  # the result line isn't shown as progress
+
+    def test_job_timeout(self):
+        import io
+        from dockhand import progress
+        with self.assertRaises(subprocess.TimeoutExpired):
+            progress.run_job([sys.executable, "-c", "import time; time.sleep(5)"], 0.3, io.StringIO())
 
 
 class CompanionResumeTests(unittest.TestCase):
