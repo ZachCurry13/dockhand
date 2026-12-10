@@ -170,7 +170,9 @@ step 1 once.
   publishes under its own name (`ghcr.io/<owner>/<repo>` or Docker Hub), if
   one exists. Services under `profiles:` (optional extras) are left out.
 - Pins the newest release as the version tag when the registry has it, instead
-  of `latest`.
+  of `latest`; pinned apps change only when `dockhand check` updates them.
+  `dockhand setup` can switch new apps to follow `latest` instead, which
+  nightly updates keep current.
 - Asks for a folder per mount (default `/mnt/<parent>/<app>/<name>`, or an
   ixVolume), a NAS port per container port, and any value the compose file
   leaves empty. NAS ports are handed out from 31000 up (set in `dockhand

@@ -41,6 +41,8 @@ def check(data):
         return "auto_update must be true or false"
     if not isinstance(data.get("nightly", False), bool):
         return "nightly must be true or false"
+    if data.get("versions", "pin") not in ("pin", "latest"):
+        return "versions must be pin or latest"
     start = data.get("port_start", 31000)
     if not isinstance(start, int) or isinstance(start, bool) or not 1024 <= start <= 65000:
         return "port_start must be a port from 1024 to 65000"

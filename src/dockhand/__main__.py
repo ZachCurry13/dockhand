@@ -82,7 +82,7 @@ def run(args):
         if spec["skipped"] and not ask.yes("Continue without those?", True):
             return
 
-        spec["tag"] = pick_tag(spec, source)
+        spec["tag"] = pick_tag(spec, source, prefs.get("versions", "pin"))
         appdir = fastdir = None
         if spec["volumes"]:
             style = ask.choose("Store this app's files as", list(STORAGE_LABELS.values()),

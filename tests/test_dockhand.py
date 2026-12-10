@@ -764,6 +764,27 @@ class ManageTests(unittest.TestCase):
         self.assertTrue(errors[0].endswith("503 Unavailable") and len(errors[0]) < 500)
 
 
+class PickTagTests(unittest.TestCase):
+    def pick(self, versions):
+        real = (net.latest_release, registry.tag_exists, ask.ask)
+        net.latest_release = lambda owner, repo: "v1.4.0"
+        registry.tag_exists = lambda repo, tag: tag == "1.4.0"
+        ask.ask = lambda q, default="", check=None, always=False: default
+        try:
+            return questions.pick_tag({"tag": "latest", "repository": "ghcr.io/o/app"}, ("o", "app"), versions)
+        finally:
+            net.latest_release, registry.tag_exists, ask.ask = real
+            ask._said.clear()
+
+    def test_pin_turns_latest_into_the_release_and_follow_keeps_latest(self):
+        self.assertEqual((self.pick("pin"), self.pick("latest")), ("1.4.0", "latest"))
+
+    def test_settings_accept_only_pin_or_latest(self):
+        good = {"storage": "ixvolume", "uid": 568, "gid": 568}
+        self.assertIsNone(settings.check({**good, "versions": "latest"}))
+        self.assertIn("versions", settings.check({**good, "versions": "newest"}) or "")
+
+
 class ListRowTests(unittest.TestCase):
     def test_rows_are_short_with_state_only_when_not_running(self):
         cfgs = {"fam": {"image": {"tag": "latest"}, "ports": [{"port_number": 31000}], "networks": [{"name": "dockhand-fam"}]},

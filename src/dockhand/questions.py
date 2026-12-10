@@ -39,10 +39,12 @@ def setup(offline, current=None):
     shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q), uid, gid)
     limits = pick_limits(cur.get("limits"), "Cap CPU and RAM for every new app? (TrueNAS's default is no limit)")
     auto = ask.yes("Update Dockhand automatically when a new release is out?", cur.get("auto_update", True))
+    versions = "latest" if ask.choose("New apps whose compose file says 'latest':", [PIN, FOLLOW],
+                                      default=FOLLOW if cur.get("versions") == "latest" else PIN) == FOLLOW else "pin"
     night = ask.yes("Update apps on 'latest' every night at 3 AM? (snapshot first; pinned versions are left alone)",
                     cur.get("nightly", False))
     return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto,
-            "limits": limits, "port_start": port_start, "nightly": night}
+            "limits": limits, "port_start": port_start, "nightly": night, "versions": versions}
 
 
 def pick_limits(current, question):
@@ -79,15 +81,19 @@ def pick_parent(offline, saved, question="Parent dataset for app files (each app
     return ask.ask("Dataset", saved, exists) if picked == OTHER else picked
 
 
-def pick_tag(spec, source):
+PIN, FOLLOW = "Pin the current release (updates shown by dockhand check)", "Follow latest (nightly updates keep it current)"
+
+
+def pick_tag(spec, source, versions="pin"):
+    """versions: 'pin' turns a compose file's latest into the newest release number; 'latest' keeps latest."""
     default = spec["tag"]
-    if default == "latest" and source:
+    if default == "latest" and source and versions != "latest":
         release = net.latest_release(*source)
         for candidate in [release, release.lstrip("v")] if release else []:
             if registry.tag_exists(spec["repository"], candidate):
                 default = candidate
                 break
-    if default == "latest":
+    if default == "latest" and versions != "latest":
         ask.say("  No version number found to pin; 'latest' updates whenever the image does.")
 
     def check(tag):
