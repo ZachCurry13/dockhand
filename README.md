@@ -76,9 +76,11 @@ and `--compose <file>` to use a compose file that isn't on GitHub.
 ## Commands
 ```sh
 dockhand <GitHub link or image>   # install an app
-dockhand list                     # installed apps, numbered; pick one to edit
+dockhand list                     # installed apps: state, address, companions; pick one to edit
 dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
 dockhand check                    # newer versions for every app, release notes, update with undo
+dockhand logs <number or name>    # why an app doesn't run: its last log lines and TrueNAS's errors
+dockhand remove <number or name>  # remove a Custom App and its companions; folders stay
 dockhand setup                    # change saved settings, shared folders and default limits
 dockhand update                   # update Dockhand now
 dockhand version                  # show the version
@@ -96,9 +98,26 @@ apps (updated in TrueNAS). For images from GitHub it shows the release notes.
 It then offers to update each Custom App, No by default. Before updating it
 takes a ZFS snapshot of the app's own datasets (never shared folders such as
 Movies); if the app doesn't run afterwards, it offers the old settings and
-the data from the snapshot back. Snapshots stay until deleted in TrueNAS.
-A `latest` app can't get its old image back, only its data. Changing the
+the data from the snapshot back. Snapshots stay until deleted in TrueNAS,
+or until nightly updates clean them up (below). A `latest` app can't get its
+old image back, only its data. Changing the
 version in `dockhand edit` takes the same snapshot.
+
+**Nightly updates (off unless turned on).** `dockhand setup` asks whether to
+update apps on `latest` every night. Yes adds a cron job in TrueNAS (System →
+Advanced Settings → Cron Jobs, at 3 AM; change the time there), No removes it.
+Each night it updates Custom Apps on a tag without a version number (`latest`,
+`stable`) when TrueNAS reports a newer image, with a snapshot first, and checks
+each app runs afterwards. Pinned versions and catalog apps are never changed
+overnight. An app that doesn't run afterwards is left as it is, with its
+snapshot; `dockhand list` and `dockhand check` show last night's result, and
+TrueNAS emails the error if email is set up. It then keeps the newest 7
+Dockhand snapshots (`dockhand-<date>-<time>`) of each app and deletes older
+ones; other snapshots are never touched.
+
+**Removing apps.** `dockhand remove` asks first (No by default), removes the
+app with its companions and their shared network, and keeps the data folders;
+delete those in TrueNAS's Datasets page if they're no longer needed.
 
 **Download progress.** Before TrueNAS installs or updates an app, Dockhand
 downloads the image through Docker and shows a progress bar with megabytes.

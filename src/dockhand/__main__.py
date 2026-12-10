@@ -4,7 +4,7 @@ import json
 import secrets
 import sys
 
-from . import __version__, apps, ask, companions, compose, truenas, updater, updates, versions
+from . import __version__, ask, commands, companions, compose, truenas, updater, updates
 from .compose import ComposeError
 from .net import NetError
 from .questions import PORT_START, host_value, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
@@ -140,10 +140,10 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="dockhand", description=__doc__,
-                                     epilog="Commands: dockhand <link>, dockhand list, dockhand edit <app>, dockhand check, "
-                                            "dockhand setup, dockhand update, dockhand version, dockhand help")
+                                     epilog="Commands: dockhand <link>, list, edit <app>, check, logs <app>, remove <app>, "
+                                            "setup, update, version, help. (nightly: run by TrueNAS's cron job)")
     parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app), or a command")
-    parser.add_argument("target", nargs="?", help="for edit: the app's number from dockhand list, or its name")
+    parser.add_argument("target", nargs="?", help="for edit, logs and remove: the app's number from dockhand list, or its name")
     parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
     parser.add_argument("--compose", help="use a local compose file instead of a link")
     parser.add_argument("--dry-run", action="store_true", help="ask everything, install nothing, print the result")
@@ -171,21 +171,11 @@ def main():
         import yaml  # noqa: F401
     except ImportError:
         sys.exit("Python's YAML library (PyYAML) is missing.")
-    if args.link in ("list", "edit", "check") and offline():
+    if args.link in commands.WORDS and offline():
         sys.exit(f"dockhand {args.link} works on the NAS only.")
-    if args.link == "edit" and not args.target:
-        sys.exit("Which app? dockhand edit <number or name> (dockhand list shows them)")
     try:
-        if args.link in ("list", "check"):
-            companions.repair_all()
-        if args.link == "list":
-            apps.listing(args.dry_run)
-        elif args.link == "edit":
-            apps.edit(args.target, args.dry_run)
-        elif args.link == "check":
-            updates = versions.check()
-            if updates and sys.stdin.isatty():
-                versions.offer(updates)
+        if args.link in commands.WORDS:
+            commands.run(args.link, args.target, args.dry_run)
         else:
             run(args)
         ask.flush()
@@ -194,7 +184,7 @@ def main():
         sys.exit(f"Stopped: {e}")
     except (KeyboardInterrupt, EOFError):
         ask.flush()
-        sys.exit(f"\nCanceled. Nothing was {'changed' if args.link in ('list', 'edit') else 'installed'}.")
+        sys.exit(f"\nCanceled. Nothing was {'changed' if args.link in commands.WORDS else 'installed'}.")
 
 
 if __name__ == "__main__":

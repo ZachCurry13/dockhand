@@ -39,8 +39,10 @@ def setup(offline, current=None):
     shared = folders.pick_folders(offline, cur.get("folders"), lambda q, saved: pick_parent(offline, saved, q), uid, gid)
     limits = pick_limits(cur.get("limits"), "Cap CPU and RAM for every new app? (TrueNAS's default is no limit)")
     auto = ask.yes("Update Dockhand automatically when a new release is out?", cur.get("auto_update", True))
+    night = ask.yes("Update apps on 'latest' every night at 3 AM? (snapshot first; pinned versions are left alone)",
+                    cur.get("nightly", False))
     return {"storage": storage, "parent": parent, "uid": uid, "gid": gid, "folders": shared, "auto_update": auto,
-            "limits": limits, "port_start": port_start}
+            "limits": limits, "port_start": port_start, "nightly": night}
 
 
 def pick_limits(current, question):

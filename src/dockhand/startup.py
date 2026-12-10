@@ -22,6 +22,9 @@ def get_settings(args):
     else:
         settings.save(chosen)
         ask.say(f"  Saved to {settings.PATH}")
+        if not offline():
+            from . import nightly  # late: nightly loads the updater and TrueNAS helpers
+            nightly.schedule(chosen.get("nightly", False))
     return chosen
 
 

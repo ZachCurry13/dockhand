@@ -35,6 +35,15 @@ def installed_envs(app, needs):
     return out
 
 
+def part_of(name, cfg):
+    """The app this one is a companion of (it joins dockhand-<app>), else None."""
+    for n in cfg.get("networks") or []:
+        owner = str(n.get("name", "")).removeprefix(PREFIX)
+        if str(n.get("name", "")).startswith(PREFIX) and owner != name and name.startswith(owner + "-"):
+            return owner
+    return None
+
+
 def network(app):
     return PREFIX + app
 

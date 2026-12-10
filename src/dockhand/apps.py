@@ -2,7 +2,7 @@
 import json
 import sys
 
-from . import ask, registry, truenas, updates
+from . import ask, companions, registry, truenas, updates
 from .questions import pick_limits, pick_ports
 
 CUSTOM = "ix-app"  # app.query metadata.name of apps made with the Custom App form
@@ -27,12 +27,7 @@ def image(cfg):
 
 def listing(dry=False):
     apps = installed()
-    width = max((len(a["name"]) for a in apps), default=0)
-    rows = []
-    for a in apps:
-        kind = (f"ix-app :{(truenas.midclt('app.config', a['name']).get('image') or {}).get('tag', '?')}"
-                if a["custom"] else "catalog")
-        rows.append(f"{a['name']:<{width}}  {kind}{'' if a['state'] == 'RUNNING' else '  ' + a['state'].lower()}")
+    rows = rows_for(apps, truenas.nas_address())
     if not sys.stdin.isatty():  # piped or scripted: print and stop
         print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)))
         return
@@ -48,6 +43,21 @@ def listing(dry=False):
             edit(app["name"], dry, apps)
             return
         ask.say(f"{app['name']} is a catalog app: change it with its Edit page in TrueNAS.")
+
+
+def rows_for(apps, ip):
+    """One line per app: name, kind and tag, state, where to open it, and which app a companion belongs to."""
+    cols = []
+    for a in apps:
+        cfg = (truenas.midclt("app.config", a["name"]) or {}) if a["custom"] else {}
+        kind = f"ix-app :{(cfg.get('image') or {}).get('tag', '?')}" if a["custom"] else "catalog"
+        ports = cfg.get("ports") or []
+        owner = companions.part_of(a["name"], cfg)
+        where = (f"part of {owner}" if owner else
+                 f"http://{ip}:{ports[0]['port_number']}/" if ports and ip and a["state"] == "RUNNING" else "")
+        cols.append((("└ " if owner else "") + a["name"], kind, a["state"].lower(), where))
+    widths = [max((len(c[i]) for c in cols), default=0) for i in range(3)]
+    return [f"{n:<{widths[0]}}  {k:<{widths[1]}}  {s:<{widths[2]}}  {w}".rstrip() for n, k, s, w in cols]
 
 
 def find(pick, apps):

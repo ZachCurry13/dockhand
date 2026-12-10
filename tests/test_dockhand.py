@@ -5,6 +5,7 @@ import subprocess
 import sys
 import tempfile
 import json
+import time
 import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
@@ -673,6 +674,124 @@ class DockerPullTests(unittest.TestCase):
         self.assertFalse(dockerpull.pull("acme/app", "1", out, broken))
 
 
+class NightlyTests(unittest.TestCase):
+    def fake(self, calls, configs, states=None, snaps=()):
+        def midclt(method, *p, **kw):
+            calls.append((method,) + p)
+            if method == "app.config":
+                return configs[p[0]]
+            if method == "app.query":
+                return [{"name": p[0][0][2], "state": (states or {}).get(p[0][0][2], "RUNNING")}]
+            if method == "pool.snapshot.query":
+                return list(snaps)
+            if method == "cronjob.query":
+                return []
+            return None
+        return midclt
+
+    def setUp(self):
+        from dockhand import nightly
+        self.nightly = nightly
+        self.real = (truenas.midclt, truenas.dataset_exists, nightly.RESULT, time.sleep if hasattr(time, "sleep") else None)
+        self.tmp = tempfile.mkdtemp()
+        nightly.RESULT = os.path.join(self.tmp, "nightly.json")
+        truenas.dataset_exists = lambda ds: True
+
+    def tearDown(self):
+        truenas.midclt, truenas.dataset_exists, self.nightly.RESULT = self.real[:3]
+        ask._said.clear()
+
+    def test_updates_only_floating_tags_with_a_newer_image(self):
+        calls = []
+        cfg = {n: {"image": {"tag": t}, "storage": []} for n, t in (("a", "latest"), ("b", "2.1"), ("c", "latest"))}
+        truenas.midclt = self.fake(calls, cfg, states={"c": "STOPPED"})
+        real_wait = truenas.wait_running
+        truenas.wait_running = lambda name: truenas.app_state(name)
+        apps_ = [{"name": "a", "custom": True, "image_update": True},
+                 {"name": "b", "custom": True, "image_update": True},   # pinned: never overnight
+                 {"name": "c", "custom": True, "image_update": True},
+                 {"name": "plex", "custom": False, "image_update": True}]
+        try:
+            with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
+                done = self.nightly.run(apps_)
+        finally:
+            truenas.wait_running = real_wait
+        pulled = [c[1] for c in calls if c[0] == "app.pull_images"]
+        self.assertEqual((pulled, done["updated"], done["failed"]), (["a", "c"], ["a"], ["c"]))
+        self.assertIn("dockhand logs c", err.getvalue())
+        self.assertIn("NOT running after the update: c", self.nightly.last())
+
+    def test_prune_keeps_the_newest_seven_and_only_its_own(self):
+        names = [f"dockhand-202612{d:02d}-030000" for d in range(1, 11)] + ["auto-2026-12-01", "manual"]
+        snaps = [{"id": f"tank/apps/x@{n}", "dataset": "tank/apps/x", "snapshot_name": n} for n in names]
+        snaps.append({"id": "tank/apps/xy@dockhand-20261201-030000", "dataset": "tank/apps/xy",
+                      "snapshot_name": "dockhand-20261201-030000"})  # another dataset that merely starts alike
+        calls = []
+        truenas.midclt = self.fake(calls, {}, snaps=snaps)
+        self.assertEqual(self.nightly.prune("tank/apps/x"), 3)
+        gone = [c[1] for c in calls if c[0] == "pool.snapshot.delete"]
+        self.assertEqual(gone, [f"tank/apps/x@dockhand-202612{d:02d}-030000" for d in (1, 2, 3)])
+
+    def test_schedule_adds_a_3am_job_with_the_known_fields(self):
+        calls = []
+        truenas.midclt = self.fake(calls, {})
+        real = updater.own_file
+        updater.own_file = lambda: "/root/dockhand.pyz"
+        try:
+            self.nightly.schedule(True)
+        finally:
+            updater.own_file = real
+        body = next(c[1] for c in calls if c[0] == "cronjob.create")
+        self.assertEqual(set(body), {"enabled", "description", "user", "command", "schedule", "stdout", "stderr"})
+        self.assertEqual((body["command"], body["schedule"]["hour"]), ("python3 /root/dockhand.pyz nightly", "3"))
+
+
+class ManageTests(unittest.TestCase):
+    def test_companion_found_by_its_shared_network(self):
+        joined = {"networks": [{"name": "dockhand-fam", "config": {"aliases": ["db"]}}]}
+        self.assertEqual(companions.part_of("fam-db", joined), "fam")
+        self.assertIsNone(companions.part_of("fam", joined))  # the app itself joins its own network
+        self.assertIsNone(companions.part_of("other", joined))
+
+    def test_lifecycle_errors_are_this_apps_and_cut_short(self):
+        from dockhand import manage
+        path = os.path.join(tempfile.mkdtemp(), "log")
+        with open(path, "w") as f:
+            f.write("[2026/12/10 09:48:15] (ERROR) Failed 'up' action for 'fam' app: " + "x" * 5000 + " 503 Unavailable\n")
+            f.write("[2026/12/10 09:50:00] (ERROR) Failed 'up' action for 'fam-db' app: other\n")
+        errors = manage.lifecycle_errors("fam", path)
+        self.assertEqual(len(errors), 1)
+        self.assertTrue(errors[0].endswith("503 Unavailable") and len(errors[0]) < 500)
+
+
+class RemoveTests(unittest.TestCase):
+    def test_remove_takes_companions_keeps_folders_and_asks_first(self):
+        from dockhand import manage
+        query = [{"name": n, "metadata": {"name": "ix-app"}, "state": "RUNNING"} for n in ("fam", "fam-db", "famous")]
+        cfgs = {"fam": {"storage": [{"type": "host_path", "host_path_config": {"path": "/mnt/tank/apps/fam"}}],
+                        "networks": [{"name": "dockhand-fam"}]},
+                "fam-db": {"storage": [], "networks": [{"name": "dockhand-fam"}]},
+                "famous": {"storage": []}}
+        calls, ran, asked = [], [], []
+        real = (truenas.midclt, ask.yes, manage.subprocess.run)
+        truenas.midclt = lambda m, *p, **kw: calls.append((m,) + p) or (query if m == "app.query" else cfgs.get(p[0]))
+        manage.subprocess.run = lambda cmd, **kw: ran.append(cmd)
+        try:
+            ask.yes = lambda q, default=True: asked.append(q) or False
+            with contextlib.redirect_stdout(io.StringIO()):
+                manage.remove("fam")
+            self.assertFalse([c for c in calls if c[0] == "app.delete"])  # answered no: nothing removed
+            ask.yes = lambda q, default=True: True
+            with contextlib.redirect_stdout(io.StringIO()):
+                manage.remove("fam")
+        finally:
+            truenas.midclt, ask.yes, manage.subprocess.run = real
+            ask._said.clear()
+        self.assertIn("Remove fam and fam-db? Their folders stay, with the data: /mnt/tank/apps/fam.", asked[0])
+        self.assertEqual([c[1] for c in calls if c[0] == "app.delete"], ["fam", "fam-db"])
+        self.assertEqual(ran, [["docker", "network", "rm", "dockhand-fam"]])
+
+
 class CompanionResumeTests(unittest.TestCase):
     def test_installed_companion_is_kept_with_its_password(self):
         real = (truenas.app_exists, truenas.midclt)
@@ -871,8 +990,9 @@ class AppsTests(unittest.TestCase):
 
     def test_list_menu_sends_catalog_apps_back_and_opens_custom_ones(self):
         cfg = self.config()
-        real = (truenas.midclt, ask.choose, apps.edit, apps.sys.stdin)
+        real = (truenas.midclt, ask.choose, apps.edit, apps.sys.stdin, truenas.nas_address)
         truenas.midclt = lambda method, *p, **kw: {"app.query": self.QUERY, "app.config": cfg}.get(method)
+        truenas.nas_address = lambda: "192.0.2.7"
         picks, shown, opened = iter(["plex", "kuma"]), [], []
 
         def choose(q, options, default=None, always=False):
@@ -884,9 +1004,10 @@ class AppsTests(unittest.TestCase):
         try:
             apps.listing()
         finally:
-            truenas.midclt, ask.choose, apps.edit, apps.sys.stdin = real
+            truenas.midclt, ask.choose, apps.edit, apps.sys.stdin, truenas.nas_address = real
             ask._said.clear()
-        self.assertEqual(shown[0], ["kuma  ix-app :1.23.0", "plex  catalog", "Leave"])
+        self.assertEqual(shown[0], ["kuma  ix-app :1.23.0  running  http://192.0.2.7:3001/",
+                                    "plex  catalog         running", "Leave"])
         self.assertEqual((len(shown), opened), (2, ["kuma"]))
 
     def test_check_uses_truenas_flag_for_latest_and_tags_for_versions(self):
