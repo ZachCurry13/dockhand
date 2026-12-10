@@ -1,0 +1,262 @@
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "src"))
+from dockhand import compose, net, settings, truenas  # noqa: E402
+from dockhand.compose import ComposeError  # noqa: E402
+
+# Field names of a Custom App made with the TrueNAS 25.10 form (`midclt call app.config <app>`), values left out.
+FORM_KEYS = {"TZ", "capabilities", "command", "devices", "disable_builtin_healthcheck", "dns_config",
+             "entrypoint", "envs", "host_network", "hostname", "image", "labels", "networks", "notes",
+             "portals", "ports", "privileged", "release_name", "resources", "restart_policy", "run_as",
+             "run_as_custom_user", "stdin", "storage", "tty"}
+FORM_PORT_KEYS = {"bind_mode", "container_port", "host_ips", "port_number", "protocol"}
+FORM_STORAGE_KEYS = {"host_path_config", "mount_path", "read_only", "type"}
+FORM_IMAGE_KEYS = {"pull_policy", "repository", "tag"}
+# ix_volume_config fields from `midclt call catalog.get_app_details ix-app` on TrueNAS 25.10
+FORM_IX_VOLUME_KEYS = {"acl_enable", "dataset_name", "acl_entries"}
+
+SAMPLE = """
+services:
+  web:
+    image: ghcr.io/acme/web:${TAG:-1.2.3}
+    user: "0:0"
+    privileged: true
+    ports: ["127.0.0.1:8080:80", "53:53/udp", {target: 9000, published: 9001}]
+    volumes:
+      - ./config:/config
+      - data:/data:ro
+      - /var/run/docker.sock:/var/run/docker.sock
+    environment:
+      - PUID=1000
+      - DB_PASSWORD=changeme
+      - EMPTY
+    command: serve --port 80
+volumes:
+  data:
+"""
+
+
+class ComposeTests(unittest.TestCase):
+    def spec(self, text=SAMPLE):
+        services = compose.load_services(compose.substitute(text, {}))
+        return compose.to_spec("web", services["web"])
+
+    def test_image_and_default_variable(self):
+        s = self.spec()
+        self.assertEqual((s["repository"], s["tag"]), ("ghcr.io/acme/web", "1.2.3"))
+
+    def test_split_image(self):
+        self.assertEqual(compose.split_image("nginx"), ("nginx", "latest"))
+        self.assertEqual(compose.split_image("reg:5000/a/b"), ("reg:5000/a/b", "latest"))
+        self.assertEqual(compose.split_image("reg:5000/a/b:2"), ("reg:5000/a/b", "2"))
+        with self.assertRaises(ComposeError):
+            compose.split_image("a/b@sha256:abc")
+
+    def test_ports(self):
+        self.assertEqual(self.spec()["ports"], [(8080, 80, "tcp"), (53, 53, "udp"), (9001, 9000, "tcp")])
+        self.assertEqual(compose.parse_port("3000"), (None, 3000, "tcp"))
+        for bad in ("8000-8010:8000-8010", "99999:80", "80/sctp"):
+            with self.assertRaises(ComposeError):
+                compose.parse_port(bad)
+
+    def test_volumes_skip_docker_socket(self):
+        s = self.spec()
+        self.assertEqual([(v["source"], v["target"], v["read_only"]) for v in s["volumes"]],
+                         [("./config", "/config", False), ("data", "/data", True)])
+        self.assertTrue(any("Docker socket" in x for x in s["skipped"]))
+        self.assertTrue(any("privileged" in x for x in s["skipped"]))
+        self.assertTrue(any("root" in x for x in s["notes"]))
+
+    def test_env_and_command(self):
+        s = self.spec()
+        self.assertEqual(s["env"], {"PUID": "1000", "DB_PASSWORD": "changeme", "EMPTY": ""})
+        self.assertEqual(s["command"], ["serve", "--port", "80"])
+
+    def test_variables(self):
+        text = "a: ${A}\nb: ${B:-x}\nc: $C\nd: $$D\ne: ${E:-}"
+        self.assertEqual(compose.variables_without_default(text), ["A", "C"])
+        self.assertEqual(compose.substitute(text, {"A": "1", "C": "3"}), "a: 1\nb: x\nc: 3\nd: $D\ne: ")
+        self.assertEqual(compose.substitute("${X:-d}", {"X": ""}), "d")
+        req = "p: ${P:?set P}\nq: ${Q?x}\nr: ${R:-y}"
+        self.assertEqual(compose.variables_without_default(req), ["P", "Q"])
+        self.assertEqual(compose.required_variables(req), {"P", "Q"})
+        self.assertEqual(compose.substitute(req, {"P": "s"}), "p: s\nq: \nr: y")
+
+    def test_variables_only_from_carried_parts(self):
+        services = {"db": {"image": "pg:${TAG}", "healthcheck": {"test": "pg_isready -U ${USER}"}}}
+        self.assertEqual(compose.variables_without_default(compose.carried_text(services, "db")), ["TAG"])
+
+    def test_bind_address_is_flagged(self):
+        s = compose.to_spec("db", {"image": "pg", "ports": ["127.0.0.1:5432:5432", "80:80",
+                                                             {"target": 1, "published": 2, "host_ip": "10.0.0.1"}]})
+        self.assertEqual(sum("bind address" in x for x in s["skipped"]), 2)
+        self.assertEqual(s["ports"][0], (5432, 5432, "tcp"))
+
+    def test_companions(self):
+        services = {"app": {"depends_on": ["db", "redis"]}, "db": {}, "redis": {}, "solo": {}}
+        self.assertEqual(compose.companions(services, "app"), ["db", "redis"])
+        self.assertEqual(compose.companions({"a": {"depends_on": {"b": {"condition": "x"}}}, "b": {}}, "a"), ["b"])
+        self.assertEqual(compose.companions(services, "solo"), [])
+        self.assertEqual(compose.companions(services, "db"), ["app"])  # db is needed by app
+
+    def test_build_from_source_refused(self):
+        with self.assertRaises(ComposeError):
+            compose.to_spec("app", {"build": "."})
+
+
+class TrueNASTests(unittest.TestCase):
+    def values(self):
+        s = compose.to_spec("web", compose.load_services(compose.substitute(SAMPLE, {}))["web"])
+        return truenas.build_values(s, tz="UTC", uid=568, gid=568, ports=[(8080, 80, "tcp")],
+                                    storage=[("/mnt/p/appdata/web/config", "/config", False)],
+                                    env={"PUID": "568"})
+
+    def test_values_use_form_field_names(self):
+        v = self.values()
+        self.assertLessEqual(set(v), FORM_KEYS)
+        self.assertEqual(set(v["image"]), FORM_IMAGE_KEYS)
+        self.assertEqual(set(v["ports"][0]), FORM_PORT_KEYS)
+        self.assertEqual(set(v["storage"][0]), FORM_STORAGE_KEYS)
+        self.assertFalse(v["privileged"])
+        self.assertEqual(v["run_as"], {"user": 568, "group": 568})
+        self.assertTrue(v["run_as_custom_user"])
+
+    def test_payload(self):
+        p = truenas.payload("web", {})
+        self.assertEqual((p["catalog_app"], p["train"]), ("ix-app", "stable"))
+
+    def test_name_and_path_checks(self):
+        self.assertIsNone(truenas.check_app_name("my-app2"))
+        for bad in ("My-App", "-x", "x-", "a" * 41, "a b"):
+            self.assertIsNotNone(truenas.check_app_name(bad))
+        self.assertIsNone(truenas.check_host_path("/mnt/pool/appdata/x"))
+        for bad in ("/etc/x", "/mnt/pool", "/mnt/pool/../etc", "/mnt/p/a\nb"):
+            self.assertIsNotNone(truenas.check_host_path(bad))
+
+    def test_make_folders_only_chowns_new(self):
+        with tempfile.TemporaryDirectory() as d:
+            existing = os.path.join(d, "old")
+            os.mkdir(existing)
+            calls = []
+            real_chown, real_exists = os.chown, truenas.dataset_exists
+            os.chown, truenas.dataset_exists = (lambda p, u, g: calls.append(p)), (lambda n: False)
+            try:
+                truenas.make_folders([existing, os.path.join(d, "new", "config")], 568, 568)
+            finally:
+                os.chown, truenas.dataset_exists = real_chown, real_exists
+            self.assertEqual(calls, [os.path.join(d, "new"), os.path.join(d, "new", "config")])
+
+
+class StorageAndSettingsTests(unittest.TestCase):
+    def test_storage_items(self):
+        ix = truenas.storage_item("ix:config", "/config", False)
+        self.assertEqual((ix["type"], ix["ix_volume_config"]["dataset_name"]), ("ix_volume", "config"))
+        self.assertLessEqual(set(ix["ix_volume_config"]), FORM_IX_VOLUME_KEYS)
+        host = truenas.storage_item("/mnt/p/a", "/data", True)
+        self.assertEqual(set(host), FORM_STORAGE_KEYS)
+        self.assertEqual(host["host_path_config"]["path"], "/mnt/p/a")
+
+    def test_settings_round_trip_and_damage(self):
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "settings.json")
+            self.assertIsNone(settings.load(path))
+            good = {"storage": "datasets", "parent": "fast/config", "uid": 568, "gid": 568}
+            settings.save(good, path)
+            self.assertEqual(settings.load(path), good)
+            with open(path, "w") as f:
+                f.write("{not json")
+            with self.assertRaises(settings.SettingsError):
+                settings.load(path)
+            with open(path) as f:
+                self.assertEqual(f.read(), "{not json")  # left as it was
+
+    def test_settings_check(self):
+        self.assertIsNone(settings.check({"storage": "ixvolume", "uid": 568, "gid": 568}))
+        for bad in ({"storage": "x", "uid": 1, "gid": 1},
+                    {"storage": "datasets", "parent": "/mnt/a", "uid": 1, "gid": 1},
+                    {"storage": "datasets", "parent": "a/../b", "uid": 1, "gid": 1},
+                    {"storage": "ixvolume", "uid": "568", "gid": 568}):
+            self.assertIsNotNone(settings.check(bad), bad)
+
+
+class MidcltTests(unittest.TestCase):
+    def test_job_flag_and_arguments(self):
+        import subprocess
+        seen = []
+
+        class Done:
+            returncode, stdout, stderr = 0, "progress text\n{\"ok\": true}\n", ""
+        real = subprocess.run
+        subprocess.run = lambda cmd, **kw: seen.append(cmd) or Done()
+        try:
+            result = truenas.midclt("app.create", {"app_name": "x"}, job=True)
+        finally:
+            subprocess.run = real
+        # midclt reads "-job" as -j -o -b and refuses it; the job flag is -j
+        self.assertEqual(seen[0], ["midclt", "call", "-j", "app.create", '{"app_name": "x"}'])
+        self.assertEqual(result, {"ok": True})
+
+
+class ParentPickTests(unittest.TestCase):
+    def test_top_datasets_hides_system_ones(self):
+        real = truenas.midclt
+        truenas.midclt = lambda *a, **k: [{"id": i} for i in (
+            "fast", "fast/config", "fast/config/someapp", "fast/.ix-apps", "bulk", "bulk/media", "bulk/ix-applications")]
+        try:
+            self.assertEqual(truenas.top_datasets(), ["bulk", "bulk/media", "fast", "fast/config"])
+        finally:
+            truenas.midclt = real
+
+    def test_pick_parent_defaults_to_config(self):
+        from dockhand import ask, questions
+        real_top, real_ask = truenas.top_datasets, ask.ask
+        truenas.top_datasets = lambda: ["fast", "fast/config", "bulk", "bulk/media"]
+        ask.ask = lambda q, default="", check=None: default  # press Enter
+        try:
+            self.assertEqual(questions.pick_parent(False, ""), "fast/config")
+            self.assertEqual(questions.pick_parent(False, "bulk/media"), "bulk/media")
+        finally:
+            truenas.top_datasets, ask.ask = real_top, real_ask
+
+
+class PortTests(unittest.TestCase):
+    def test_port_busy(self):
+        import socket
+        with socket.socket() as s:
+            s.bind(("0.0.0.0", 0))
+            s.listen()
+            port = s.getsockname()[1]
+            self.assertTrue(truenas.port_busy(port, "tcp"))
+        self.assertFalse(truenas.port_busy(port, "tcp"))
+
+
+class LinkTests(unittest.TestCase):
+    def test_parse_link(self):
+        self.assertEqual(net.parse_link("https://github.com/a/b"), ("a", "b", None, None))
+        self.assertEqual(net.parse_link("github.com/a/b.git"), ("a", "b", None, None))
+        self.assertEqual(net.parse_link("https://github.com/a/b/blob/main/docs%2Fx.yml"), ("a", "b", "main", "docs/x.yml"))
+        self.assertEqual(net.parse_link("https://raw.githubusercontent.com/a/b/v1/c.yml"), ("a", "b", "v1", "c.yml"))
+        for bad in ("https://gitlab.com/a/b", "https://github.com/a", "https://github.com/a;rm/b",
+                    "https://github.com/a/b/blob/main/../../x"):
+            with self.assertRaises(net.NetError):
+                net.parse_link(bad)
+
+    def test_compose_names(self):
+        for ok in ("docker-compose.yml", "compose.yaml", "docker-compose.prod.yml", "compose-dev.yml"):
+            self.assertTrue(net.COMPOSE_RE.match(ok), ok)
+        self.assertFalse(net.COMPOSE_RE.match("composer.json"))
+        files = ["e2e/docker-compose.yml", "docker/docker-compose.dev.yml", "docker/docker-compose.yml", "test/compose.yaml"]
+        self.assertEqual(sorted(files, key=lambda p: (bool(net.SIDE_RE.search(p)), p.count("/"), len(p)))[0],
+                         "docker/docker-compose.yml")
+
+    def test_registry_host(self):
+        self.assertEqual(net._registry("nginx"), ("registry-1.docker.io", "library/nginx"))
+        self.assertEqual(net._registry("linuxserver/plex"), ("registry-1.docker.io", "linuxserver/plex"))
+        self.assertEqual(net._registry("ghcr.io/a/b"), ("ghcr.io", "a/b"))
+
+
+if __name__ == "__main__":
+    unittest.main()

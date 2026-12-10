@@ -1,0 +1,6 @@
+.venv/
+dist/
+__pycache__/
+# working notes for local sessions, not published
+HANDOFF.md
+CLAUDE.md

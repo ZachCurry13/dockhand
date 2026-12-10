@@ -1,0 +1,81 @@
+# Dockhand
+
+TrueNAS helper scripts: give it a GitHub link, answer a few questions, and it
+installs the app as a normal TrueNAS **Custom App**, which can be changed later
+with **Edit** in the TrueNAS web page.
+
+Status: first version. Installed one app end to end on TrueNAS SCALE 25.10;
+other versions are not tried yet. Built for a trusted home network: it runs as
+root in the TrueNAS shell, so only run it on links you trust.
+
+## Using it
+Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
+**System → Shell**.
+
+1. Build `dist/dockhand.pyz` with `make build` (see Developing) and copy it
+   to the NAS, for example into `/root/`.
+2. In the TrueNAS shell:
+   ```sh
+   python3 dockhand.pyz https://github.com/<owner>/<repo>
+   ```
+3. The first time, it asks three setup questions and saves the answers in
+   `~/.config/dockhand/settings.json` on the NAS:
+   - where apps keep their files by default: **datasets** that Dockhand makes
+     (`<parent>/<app>/<folder>`, owned by the app's user) or **ixVolumes**
+     (TrueNAS makes and manages them);
+   - the parent dataset for app datasets, such as `<pool>/appdata`;
+   - the user and group ID apps run as (default `568`, TrueNAS's `apps` user).
+
+   `--setup` changes them later. A damaged settings file stops Dockhand
+   with its name; it is never overwritten.
+4. Answer the app's questions. Each has a default in `[brackets]`; Enter
+   takes it. The storage style can be switched for one app, and any single
+   folder can be pointed at an existing `/mnt/...` path (a media library, say).
+5. Check the summary and type `y`.
+
+Add `--dry-run` to see what would be installed without installing anything,
+and `--compose <file>` to use a compose file that isn't on GitHub.
+
+## What it does
+- Finds the project's compose file (main file first; test and dev files last).
+- Pins the newest release as the version tag when the registry has it, instead
+  of `latest`.
+- Asks for a folder per mount (default `/mnt/<parent>/<app>/<name>`, or an
+  ixVolume), a NAS port per container port, and any value the compose file
+  leaves empty. Passwords are typed hidden.
+- Runs the app as `568:568` (TrueNAS's `apps` user). Images that switch user
+  themselves (`PUID`/`PGID`, such as LinuxServer images) get 568 through those
+  instead, with TrueNAS's user setting left off.
+- With datasets: creates the app's dataset and one child dataset per folder
+  (plain folders when the parent isn't a dataset) and gives only the new ones
+  to that user. Existing folders are never changed; a warning says
+  when their owner doesn't match.
+- Installs it with TrueNAS's own `midclt` as a Custom App (`ix-app`).
+
+## What it won't do
+- Overwrite an app that already exists.
+- Turn on privileged mode, extra capabilities, devices, host networking or a
+  Docker socket mount, or keep a port bound to one address (such as
+  `127.0.0.1`). It names each one it skipped; add them in **Edit** if
+  the app really needs them.
+- Install apps that need other containers beside them (`depends_on`, such as
+  an app plus its database). Check TrueNAS's own Apps catalog for those.
+- Install images built from source (`build:`) or pinned by digest.
+- Read `env_file:` files. Their values have to be added as environment variables.
+- Save passwords anywhere except the app's own settings in TrueNAS.
+
+Every download has a 15 s timeout and a 2 MB limit; after one timeout the rest
+are skipped. Links, names, paths and environment variable names are checked
+before they reach TrueNAS, and nothing goes through a shell.
+
+## Developing
+```sh
+python3 -m venv .venv && .venv/bin/pip install pyyaml
+make test     # unit tests, no network
+make build    # tests, then dist/dockhand.pyz
+```
+Source is in `src/dockhand/`: `compose.py` reads the compose file, `net.py`
+talks to GitHub and image registries, `truenas.py` builds the Custom App
+settings and calls `midclt`, `questions.py` holds the setup and per-app
+questions (`ask.py` the prompt helpers), `settings.py` keeps the saved
+preferences, and `__main__.py` runs the steps.

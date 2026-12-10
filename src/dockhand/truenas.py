@@ -1,0 +1,155 @@
+"""Build Custom App (ix-app) values and talk to TrueNAS through midclt."""
+import json
+import os
+import re
+import socket
+import subprocess
+
+APP_NAME_RE = re.compile(r"^[a-z]([-a-z0-9]{0,38}[a-z0-9])?$")
+ENV_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_.-]*$")
+
+
+class TrueNASError(Exception):
+    pass
+
+
+def check_app_name(name):
+    if not APP_NAME_RE.match(name):
+        return "use 1-40 lowercase letters, digits and dashes, starting with a letter"
+    return None
+
+
+def check_host_path(path):
+    """Host folders must sit inside a pool, as plain absolute paths."""
+    if not path.startswith("/mnt/") or path.count("/") < 3:
+        return "pick a folder inside a pool, like /mnt/<pool>/appdata/<app>"
+    if ".." in path.split("/") or any(c in path for c in "\r\n\0\\"):
+        return "that path has characters TrueNAS won't accept"
+    return None
+
+
+IX_PREFIX = "ix:"
+
+
+def storage_item(source, target, ro):
+    """source is a /mnt/... host path, or ix:<name> for a TrueNAS-managed ixVolume."""
+    if source.startswith(IX_PREFIX):
+        return {"type": "ix_volume", "mount_path": target, "read_only": ro,
+                "ix_volume_config": {"acl_enable": False, "dataset_name": source[len(IX_PREFIX):]}}
+    return {"type": "host_path", "mount_path": target, "read_only": ro,
+            "host_path_config": {"acl_enable": False, "path": source}}
+
+
+def build_values(spec, *, tz, uid, gid, ports, storage, env, custom_user=True):
+    """ports: [(host, container, proto)]; storage: [(source, container path, read only)]."""
+    return {
+        "TZ": tz,
+        "image": {"repository": spec["repository"], "tag": spec["tag"], "pull_policy": "missing"},
+        "command": spec["command"],
+        "entrypoint": spec["entrypoint"],
+        "envs": [{"name": k, "value": v} for k, v in env.items()],
+        "host_network": False,
+        "privileged": False,
+        "capabilities": {"add": []},
+        "devices": [],
+        "ports": [{"bind_mode": "published", "container_port": c, "port_number": h,
+                   "protocol": proto, "host_ips": []} for h, c, proto in ports],
+        "storage": [storage_item(source, target, ro) for source, target, ro in storage],
+        "restart_policy": "unless-stopped",
+        "run_as_custom_user": custom_user,
+        "run_as": {"user": uid, "group": gid},
+        "tty": spec["tty"],
+        "stdin": spec["stdin"],
+    }
+
+
+def payload(app_name, values):
+    return {"app_name": app_name, "catalog_app": "ix-app", "train": "stable", "values": values}
+
+
+def midclt(method, *params, job=False, timeout=60):
+    cmd = ["midclt", "call"] + (["-j"] if job else []) + [method] + [json.dumps(p) for p in params]
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        raise TrueNASError(f"{method} took longer than {timeout} s")
+    if r.returncode:
+        err = (r.stderr or r.stdout).strip().splitlines()
+        raise TrueNASError(err[-1] if err else f"{method} failed")
+    lines = r.stdout.strip().splitlines()
+    try:
+        return json.loads(lines[-1]) if lines else None
+    except ValueError:
+        return None  # -job prints progress text; only the result line is JSON
+
+
+def app_exists(name):
+    return bool(midclt("app.query", [["name", "=", name]]))
+
+
+def pools():
+    return [p["name"] for p in midclt("pool.query", [], {"select": ["name"]})]
+
+
+def timezone():
+    return midclt("system.general.config")["timezone"]
+
+
+def port_busy(port, proto):
+    """True when something on this machine already listens on the port (system services included).
+    Only meaningful when run on the NAS itself."""
+    kind = socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM
+    with socket.socket(socket.AF_INET, kind) as s:
+        try:
+            s.bind(("0.0.0.0", port))
+        except OSError:
+            return True
+    return False
+
+
+def used_ports():
+    try:
+        return set(midclt("app.used_ports") or [])
+    except TrueNASError:
+        return set()
+
+
+def top_datasets():
+    """Pools and the datasets directly inside them, leaving out TrueNAS's own hidden ones."""
+    names = [d["id"] for d in midclt("pool.dataset.query", [], {"select": ["id"]})]
+    return sorted(n for n in names if n.count("/") <= 1 and not any(p.startswith((".", "ix-")) for p in n.split("/")))
+
+
+def dataset_exists(name):
+    return bool(midclt("pool.dataset.query", [["id", "=", name]]))
+
+
+def make_folders(paths, uid, gid):
+    """Create missing folders. The app folder becomes a dataset when its parent is one.
+    Only folders made here get their owner changed; existing data is never touched."""
+    made = []
+    for path in sorted(set(paths), key=len):  # parents first
+        if os.path.isdir(path):
+            continue
+        parent_ds, ds = os.path.dirname(path)[len("/mnt/"):], path[len("/mnt/"):]
+        if dataset_exists(parent_ds):
+            midclt("pool.dataset.create", {"name": ds})
+            made.append(path)
+        else:
+            missing = path
+            while not os.path.isdir(os.path.dirname(missing)):
+                missing = os.path.dirname(missing)
+            os.makedirs(path)
+            made.append(missing)
+    for top in made:
+        for root, dirs, _ in os.walk(top):
+            os.chown(root, uid, gid)
+    return made
+
+
+def wrong_owner(paths, uid):
+    return [p for p in paths if os.path.isdir(p) and os.stat(p).st_uid != uid]
+
+
+def install(body):
+    midclt("app.create", body, job=True, timeout=1800)
