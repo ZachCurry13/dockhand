@@ -94,7 +94,7 @@ def plan(app, services, needs, prefs, own_dirs, tz, uid, gid, typed=frozenset(),
         if name in skip:
             continue
         spec = compose.to_spec(dep, services[dep])
-        for item in spec["skipped"]:
+        for item in (i for i in spec["skipped"] if not i.startswith("bind address")):  # companions publish no ports
             ask.say(f"  {name}: NOT APPLIED: {item}.")
         dirs = (appdir and appdir.rsplit("/", 1)[0] + "/" + name, fastdir and fastdir.rsplit("/", 1)[0] + "/" + name)
         storage = pick_storage(spec, dirs[0], prefs.get("folders"), dirs[1])

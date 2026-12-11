@@ -184,7 +184,7 @@ class StorageAndSettingsTests(unittest.TestCase):
             self.assertIsNone(settings.load(path))
             good = {"storage": "datasets", "parent": "fast/config", "uid": 568, "gid": 568}
             settings.save(good, path)
-            self.assertEqual(settings.load(path), good)
+            self.assertEqual(settings.load(path), {**good, "format": settings.FORMAT})
             with open(path, "w") as f:
                 f.write("{not json")
             with self.assertRaises(settings.SettingsError):
@@ -703,14 +703,16 @@ class NightlyTests(unittest.TestCase):
 
     def test_updates_only_floating_tags_with_a_newer_image(self):
         calls = []
-        cfg = {n: {"image": {"tag": t}, "storage": []} for n, t in (("a", "latest"), ("b", "2.1"), ("c", "latest"))}
+        cfg = {n: {"image": {"tag": t}, "storage": []} for n, t in (("a", "latest"), ("b", "2.1"), ("c", "latest"),
+                                                                     ("d", "latest"))}
         truenas.midclt = self.fake(calls, cfg, states={"c": "STOPPED"})
         real_wait = truenas.wait_running
         truenas.wait_running = lambda name: truenas.app_state(name)
-        apps_ = [{"name": "a", "custom": True, "image_update": True},
-                 {"name": "b", "custom": True, "image_update": True},   # pinned: never overnight
-                 {"name": "c", "custom": True, "image_update": True},
-                 {"name": "plex", "custom": False, "image_update": True}]
+        apps_ = [{"name": "a", "custom": True, "image_update": True, "state": "RUNNING"},
+                 {"name": "b", "custom": True, "image_update": True, "state": "RUNNING"},   # pinned: never overnight
+                 {"name": "c", "custom": True, "image_update": True, "state": "RUNNING"},
+                 {"name": "d", "custom": True, "image_update": True, "state": "STOPPED"},   # stopped: left alone
+                 {"name": "plex", "custom": False, "image_update": True, "state": "RUNNING"}]
         try:
             with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()) as err:
                 done = self.nightly.run(apps_)
@@ -720,6 +722,7 @@ class NightlyTests(unittest.TestCase):
         self.assertEqual((pulled, done["updated"], done["failed"]), (["a", "c"], ["a"], ["c"]))
         self.assertIn("dockhand logs c", err.getvalue())
         self.assertIn("NOT running after the update: c", self.nightly.last())
+        self.assertIn("not running, so left alone: d", self.nightly.last())
 
     def test_prune_keeps_the_newest_seven_and_only_its_own(self):
         names = [f"dockhand-202612{d:02d}-030000" for d in range(1, 11)] + ["auto-2026-12-01", "manual"]
@@ -783,6 +786,32 @@ class PickTagTests(unittest.TestCase):
         good = {"storage": "ixvolume", "uid": 568, "gid": 568}
         self.assertIsNone(settings.check({**good, "versions": "latest"}))
         self.assertIn("versions", settings.check({**good, "versions": "newest"}) or "")
+
+
+class SettingsFormatTests(unittest.TestCase):
+    def test_saved_with_format_and_newer_format_refused(self):
+        path = os.path.join(tempfile.mkdtemp(), "settings.json")
+        good = {"storage": "ixvolume", "uid": 568, "gid": 568}
+        settings.save(good, path)
+        self.assertEqual(settings.load(path)["format"], settings.FORMAT)
+        with open(path, "w") as f:
+            json.dump(good, f)  # written by a copy from before formats: still read
+        self.assertEqual(settings.load(path)["uid"], 568)
+        with open(path, "w") as f:
+            json.dump({**good, "format": settings.FORMAT + 1}, f)
+        with self.assertRaises(settings.SettingsError) as e:
+            settings.load(path)
+        self.assertIn("newer Dockhand", str(e.exception))
+        with open(path) as f:
+            self.assertEqual(json.load(f)["format"], settings.FORMAT + 1)  # left as it was
+
+
+class TrueNASVersionTests(unittest.TestCase):
+    def test_warns_only_off_the_checked_versions(self):
+        from dockhand import startup
+        self.assertIsNone(startup.truenas_warning(lambda m: "TrueNAS-25.10.0.1"))
+        self.assertIn("26.04", startup.truenas_warning(lambda m: "TrueNAS-26.04.0") or "")
+        self.assertIsNone(startup.truenas_warning(lambda m: None))  # can't tell: say nothing
 
 
 class ListRowTests(unittest.TestCase):

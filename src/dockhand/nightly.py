@@ -23,11 +23,13 @@ def floating(tag):
 
 def run(installed):
     """Update what needs it; returns {"time", "updated", "failed", "pruned"} and saves it for list and check."""
-    done = {"time": time.strftime("%Y-%m-%d %H:%M"), "updated": [], "failed": [], "pruned": 0}
+    done = {"time": time.strftime("%Y-%m-%d %H:%M"), "updated": [], "failed": [], "skipped": [], "pruned": 0}
     for app in (a for a in installed if a["custom"]):
         cfg = truenas.midclt("app.config", app["name"]) or {}
         tag = (cfg.get("image") or {}).get("tag", "")
-        if app["image_update"] and floating(tag):
+        if app["image_update"] and floating(tag) and app.get("state") != "RUNNING":
+            done["skipped"].append(app["name"])  # stopped on purpose, maybe: a redeploy would start it
+        elif app["image_update"] and floating(tag):
             try:
                 updates.snapshot(app["name"], cfg)
                 truenas.midclt("app.pull_images", app["name"], {"redeploy": True}, job=True, timeout=1800)
@@ -75,7 +77,8 @@ def last():
     except (OSError, ValueError):
         return None
     failed = f"; NOT running after the update: {', '.join(r['failed'])} (dockhand logs <app>)" if r.get("failed") else ""
-    return f"Nightly updates ({r.get('time')}): {', '.join(r.get('updated') or []) or 'nothing needed'}{failed}"
+    skipped = f"; not running, so left alone: {', '.join(r['skipped'])}" if r.get("skipped") else ""
+    return f"Nightly updates ({r.get('time')}): {', '.join(r.get('updated') or []) or 'nothing needed'}{failed}{skipped}"
 
 
 def schedule(on):

@@ -1,0 +1,10 @@
+# Saved from https://github.com/louislam/uptime-kuma/blob/master/compose.yaml on 2026-12-10 for offline tests; the project owns this file.
+services:
+  uptime-kuma:
+    image: louislam/uptime-kuma:2
+    restart: unless-stopped
+    volumes:
+      - ./data:/app/data
+    ports:
+      # <Host Port>:<Container Port>
+      - "3001:3001"

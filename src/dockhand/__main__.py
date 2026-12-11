@@ -10,7 +10,7 @@ from .net import NetError
 from .questions import PORT_START, host_value, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
 from .report import summary
 from .source import get_compose, use_published_image
-from .startup import auto_update, get_settings, offline
+from .startup import auto_update, get_settings, offline, truenas_warning
 from .settings import SettingsError
 from .truenas import TrueNASError
 
@@ -71,7 +71,7 @@ def run(args):
                     ask.say(f"  Dockhand made a strong {var}; it is saved in the apps' settings in TrueNAS.")
             else:
                 filled[var] = ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None)
-        svc = compose.load_services(compose.substitute(text, filled))[service]
+        svc = compose.use_dotenv(compose.load_services(compose.substitute(text, filled)), filled)[service]
         use_published_image(service, svc, source)
         spec = compose.to_spec(service, svc)
 
@@ -111,7 +111,7 @@ def run(args):
         gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
         values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
                                       custom_user=not image_switches_user, limits=limits, gpu=gpu)
-        extra = companions.plan(app, compose.load_services(compose.substitute(text, filled)), needs, prefs,
+        extra = companions.plan(app, compose.use_dotenv(compose.load_services(compose.substitute(text, filled)), filled), needs, prefs,
                                 (appdir, fastdir), tz, uid, gid, {v for v in filled.values() if v}, kept)
         if needs:
             values["networks"] = companions.joining(app, service)
@@ -173,6 +173,10 @@ def main():
         sys.exit("Python's YAML library (PyYAML) is missing.")
     if args.link in commands.WORDS and offline():
         sys.exit(f"dockhand {args.link} works on the NAS only.")
+    if not offline():
+        note = truenas_warning()
+        if note:
+            print(note, file=sys.stderr)  # stderr: a nightly run's note reaches TrueNAS's email too
     try:
         if args.link in commands.WORDS:
             commands.run(args.link, args.target, args.dry_run)

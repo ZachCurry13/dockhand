@@ -5,6 +5,7 @@ import os
 
 PATH = os.path.expanduser("~/.config/dockhand/settings.json")
 STORAGE_CHOICES = ("datasets", "ixvolume")
+FORMAT = 1  # raise only when a key changes meaning; files without "format" are format 1
 
 
 class SettingsError(Exception):
@@ -20,6 +21,10 @@ def load(path=PATH):
             data = json.load(f)
     except (OSError, ValueError) as e:
         raise SettingsError(f"{path} is damaged ({e}). Fix or delete it, then run again.")
+    made = data.get("format", 1) if isinstance(data, dict) else 1
+    if isinstance(made, int) and made > FORMAT:
+        raise SettingsError(f"{path} was written by a newer Dockhand (settings format {made}); "
+                            "update Dockhand with: dockhand update")
     problem = check(data)
     if problem:
         raise SettingsError(f"{path} is damaged: {problem}. Fix or delete it, then run again.")
@@ -29,6 +34,8 @@ def load(path=PATH):
 def check(data):
     if not isinstance(data, dict):
         return "not a settings object"
+    if not isinstance(data.get("format", 1), int) or isinstance(data.get("format", 1), bool):
+        return "format must be a whole number"
     if data.get("storage") not in STORAGE_CHOICES:
         return "storage must be datasets or ixvolume"
     if not isinstance(data.get("uid"), int) or not isinstance(data.get("gid"), int):
@@ -62,6 +69,7 @@ def check(data):
 
 
 def save(data, path=PATH):
+    data = {**data, "format": FORMAT}
     problem = check(data)
     if problem:
         raise SettingsError(problem)

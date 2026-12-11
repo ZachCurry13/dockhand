@@ -4,9 +4,11 @@ TrueNAS helper scripts: give it a GitHub link or an image name, answer a few que
 installs the app as a normal TrueNAS **Custom App**, which can be changed later
 with **Edit** in the TrueNAS web page.
 
-Status: first version. Installed one app end to end on TrueNAS SCALE 25.10;
-other versions are not tried yet. Built for a trusted home network: it runs as
-root in the TrueNAS shell, so only run it on links you trust.
+Status: before 1.0. Used on TrueNAS SCALE 25.10, whose field names it was
+checked against; on other versions it warns and may fail with unknown-field
+errors. Built for a trusted home network: it runs as root in the TrueNAS
+shell, so only run it on links you trust. For access from outside, use a VPN
+or an https reverse proxy with its own sign-in, not an open port.
 
 ## Using it
 Needs TrueNAS SCALE 24.10 or later (apps on Docker), run as root in
@@ -195,12 +197,44 @@ step 1 once.
   the app really needs them.
 - Install a service built from source (`build:`) when the project publishes
   no image under its own name. An image pinned by digest keeps its tag only.
-- Read `env_file:` files. Their values have to be added as environment variables.
+- Read `env_file:` files other than `.env`. For `.env`, the values Dockhand
+  asked for are passed on; other files' values have to be added as
+  environment variables.
 - Save passwords anywhere except the app's own settings in TrueNAS.
 
 Every download has a 15 s timeout and a 2 MB limit; after one timeout the rest
 are skipped. Links, names, paths and environment variable names are checked
 before they reach TrueNAS, and nothing goes through a shell.
+
+## What Dockhand changes on your NAS, and how to undo it
+| Dockhand made | Where to see or remove it |
+|---|---|
+| Custom Apps | `dockhand remove <app>`, or TrueNAS's Apps page |
+| Datasets for app folders (only after asking) | Datasets page; `remove` keeps them on purpose |
+| Access entries for the apps user on existing folders (only after asking) | the folder's permissions (Datasets → Permissions) |
+| Snapshots named `dockhand-<date>-<time>` | Datasets → Snapshots; nightly keeps the newest 7 per app |
+| Docker networks `dockhand-<app>`, shared by an app and its companions | removed by `dockhand remove`; else `docker network rm dockhand-<app>` |
+| The nightly cron job "Dockhand nightly app updates" (only when turned on) | `dockhand setup` → No, or System → Advanced Settings → Cron Jobs |
+| `~/.config/dockhand/` (settings, last night's result) | delete the folder |
+| `dockhand.pyz` and `dockhand.pyz.old` where it was saved | delete the files |
+
+Removing Dockhand itself changes nothing in the apps: they stay normal Custom
+Apps, edited in TrueNAS.
+
+## When something doesn't work
+- **An app doesn't start:** `dockhand logs <app>` shows its last log lines and
+  TrueNAS's last errors for it. Older errors there may already be fixed.
+- **"503", "EOF" or "timed out" while pulling:** the image registry was
+  unreachable for a moment; run the same command again later. An install that
+  stopped half-way picks up where it stopped.
+- **"manifest unknown":** the image or tag doesn't exist (yet).
+- **"denied" or "unauthorized":** the image is private; add a login for that
+  registry in TrueNAS's Apps settings, or make the image public.
+- **An app runs but a folder is empty or read-only:** the apps user may not
+  have access; `dockhand setup` checks the shared folders and offers to fix it.
+- **Last night's update left an app stopped:** `dockhand list` says so; its
+  snapshot from that night holds the data from before the update.
+- **"written by a newer Dockhand":** run `dockhand update`.
 
 ## Developing
 ```sh

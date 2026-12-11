@@ -112,6 +112,24 @@ def as_tmpfs_list(value):
     return [] if not value else [value] if isinstance(value, str) else list(value)
 
 
+def use_dotenv(services, values):
+    """Compose reads .env both for ${VARS} and for `env_file: .env`. Dockhand asked those values, so containers
+    that read .env get them as environment variables (Immich's server reads its database password this way)."""
+    for svc in services.values():
+        files = as_list(svc.get("env_file")) if isinstance(svc, dict) else []
+        rest = [f for f in files if (f.get("path") if isinstance(f, dict) else f) not in (".env", "./.env")]
+        if len(rest) == len(files):
+            continue
+        env = svc.get("environment") or {}
+        if isinstance(env, list):
+            have = {str(e).split("=", 1)[0] for e in env}
+            env = env + [f"{k}={v}" for k, v in values.items() if k not in have]
+        else:
+            env = {**values, **env}  # the compose file's own values win
+        svc["environment"], svc["env_file"] = env, rest or None
+    return services
+
+
 def to_spec(name, svc):
     """Turn one compose service into a spec. Unsafe or unsupported parts go into 'skipped'."""
     if not isinstance(svc, dict):
