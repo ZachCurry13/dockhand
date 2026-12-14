@@ -61,7 +61,8 @@ def build_values(spec, *, tz, uid, gid, ports, storage, env, custom_user=True, l
         "image": {"repository": spec["repository"], "tag": spec["tag"], "pull_policy": "missing"},
         "command": spec["command"],
         "entrypoint": spec["entrypoint"],
-        "envs": [{"name": k, "value": v} for k, v in env.items()],
+        # TZ is the form's own field above; TrueNAS refuses it a second time as an environment variable
+        "envs": [{"name": k, "value": v} for k, v in env.items() if k != "TZ"],
         "host_network": False,
         "privileged": False,
         "capabilities": {"add": []},

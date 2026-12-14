@@ -35,8 +35,9 @@ class RealComposeTests(unittest.TestCase):
             with self.subTest(name):
                 main, needs, _, specs = walk(name)
                 for spec in specs.values():
-                    values = truenas.build_values(spec, tz="UTC", uid=568, gid=568, ports=[], storage=[], env={},
-                                                  custom_user=True)
+                    values = truenas.build_values(spec, tz="UTC", uid=568, gid=568, ports=[], storage=[],
+                                                  env=spec["env"], custom_user=True)
+                    self.assertNotIn("TZ", [e["name"] for e in values["envs"]])  # TrueNAS has a TZ field of its own
                     self.assertLessEqual(set(values), FORM_KEYS)
                     self.assertLessEqual(set(values["image"]), FORM_IMAGE_KEYS)
 
