@@ -227,7 +227,12 @@ Apps, edited in TrueNAS.
 - **"503", "EOF" or "timed out" while pulling:** the image registry was
   unreachable for a moment; run the same command again later. An install that
   stopped half-way picks up where it stopped.
-- **"manifest unknown":** the image or tag doesn't exist (yet).
+- **"manifest unknown", or "pull access denied for <name>":** the image or tag
+  doesn't exist (yet). A compose file may name an image that only exists on
+  the computer that built it; Dockhand then looks for the image the project
+  publishes (`ghcr.io/<owner>/<repo>`, with the same version tag) and stops with
+  the reason if there is none: push the version tag so the project's workflow
+  publishes it, and make the package public.
 - **"denied" or "unauthorized":** the image is private; add a login for that
   registry in TrueNAS's Apps settings, or make the image public.
 - **An app runs but a folder is empty or read-only:** the apps user may not

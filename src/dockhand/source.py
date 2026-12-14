@@ -60,12 +60,27 @@ def from_image(repository, tag):
 
 
 def use_published_image(name, svc, source):
-    """A service built from source whose image name only exists locally: use the image the project publishes."""
-    if not (isinstance(svc, dict) and svc.get("build") and source):
+    """A service whose image name only exists locally (built from source, or a name no registry has): use the
+    image the project publishes. Stops with the reason when the compose file's own image is confirmed missing."""
+    if not (isinstance(svc, dict) and source):
         return
-    if svc.get("image") and registry.tag_exists(*compose.split_image(svc["image"])) is True:
+    image, tag, missing = svc.get("image"), "latest", False
+    if image:
+        repo, tag = compose.split_image(image)
+        exists = registry.tag_exists(repo, tag)
+        if exists is True or (exists is None and not svc.get("build")):
+            return  # it is published, or can't be checked: leave it
+        missing = exists is False
+    elif not svc.get("build"):
         return
-    found = registry.published_image(*source)
+    found = registry.published_image(*source, tag)
     if found:
-        ask.say(f"  The compose file builds {name} from source; using the published image {found}.")
+        ask.say(f"  {image or name} is not in any registry; using the project's published image {found}.")
         svc["image"] = found
+    elif missing:
+        owner, project = source
+        looked = f"ghcr.io/{owner}/{project}:{tag}".lower()
+        raise compose.ComposeError(
+            f"{image} is not on any registry, and no published image of {owner}/{project} was found (looked for "
+            f"{looked}). If the project publishes when a version tag is pushed, push the tag and make the package "
+            "public.")

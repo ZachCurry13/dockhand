@@ -288,7 +288,7 @@ class LinkTests(unittest.TestCase):
         real = registry.tag_exists
         registry.tag_exists = lambda image, tag: image == "owner/app"
         try:
-            self.assertEqual(registry.published_image("Owner", "App"), "owner/app")
+            self.assertEqual(registry.published_image("Owner", "App"), "owner/app:latest")
             registry.tag_exists = lambda image, tag: None  # registry can't be checked
             self.assertIsNone(registry.published_image("o", "r"))
         finally:
@@ -319,18 +319,52 @@ class LinkTests(unittest.TestCase):
     def test_local_build_name_swapped_for_published_image(self):
         real_exists, real_pub, real_say = registry.tag_exists, registry.published_image, source.ask.say
         registry.tag_exists = lambda repo, tag: None  # signalhop:local is in no registry
-        registry.published_image = lambda o, r: "ghcr.io/o/r"
+        registry.published_image = lambda o, r, tag="latest": f"ghcr.io/o/r:{tag}"
         source.ask.say = lambda *a: None
         try:
             svc = {"build": ".", "image": "signalhop:local"}
             source.use_published_image("app", svc, ("o", "r"))
-            self.assertEqual(svc["image"], "ghcr.io/o/r")
+            self.assertEqual(svc["image"], "ghcr.io/o/r:local")
             registry.tag_exists = lambda repo, tag: True  # a real published image stays
             svc = {"build": ".", "image": "ghcr.io/o/r:1"}
             source.use_published_image("app", svc, ("o", "r"))
             self.assertEqual(svc["image"], "ghcr.io/o/r:1")
         finally:
             registry.tag_exists, registry.published_image, source.ask.say = real_exists, real_pub, real_say
+
+    def test_local_image_name_without_build(self):
+        real = (registry.tag_exists, registry.published_image, source.ask.say)
+        source.ask.say = lambda *a: None
+        try:
+            registry.tag_exists = lambda repo, tag: False  # nightowl:0.1.0 is on no registry
+            registry.published_image = lambda o, r, tag="latest": f"ghcr.io/o/r:{tag}"
+            svc = {"image": "nightowl:0.1.0"}
+            source.use_published_image("nightowl", svc, ("o", "r"))
+            self.assertEqual(svc["image"], "ghcr.io/o/r:0.1.0")  # the version asked for is kept
+            registry.published_image = lambda o, r, tag="latest": None  # nothing published: say why, don't let TrueNAS fail
+            with self.assertRaises(ComposeError) as e:
+                source.use_published_image("nightowl", {"image": "nightowl:0.1.0"}, ("O", "Nightowl"))
+            self.assertIn("push the tag", str(e.exception))
+            registry.tag_exists = lambda repo, tag: None  # can't check (offline, private): leave it alone
+            svc = {"image": "nightowl:0.1.0"}
+            source.use_published_image("nightowl", svc, ("o", "r"))
+            self.assertEqual(svc["image"], "nightowl:0.1.0")
+            registry.tag_exists = lambda repo, tag: True  # a published image is never swapped
+            svc = {"image": "ghcr.io/o/r:2"}
+            source.use_published_image("app", svc, ("o", "r"))
+            self.assertEqual(svc["image"], "ghcr.io/o/r:2")
+        finally:
+            registry.tag_exists, registry.published_image, source.ask.say = real
+            ask._said.clear()
+
+    def test_one_word_name_with_no_access_is_missing_but_owner_names_are_unknown(self):
+        real = registry._call
+        registry._call = lambda repo, what, accept, method="GET": (401, {}, b"")
+        try:
+            self.assertIs(registry.tag_exists("nightowl", "0.1.0"), False)   # official-image name: must be public
+            self.assertIsNone(registry.tag_exists("someone/app", "1"))        # could be private: can't tell
+        finally:
+            registry._call = real
 
     def test_registry_host(self):
         self.assertEqual(registry._registry("nginx"), ("registry-1.docker.io", "library/nginx"))

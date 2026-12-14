@@ -67,14 +67,18 @@ def tag_exists(repository, tag):
         status, _, _ = _call(repository, f"manifests/{urllib.parse.quote(tag)}", MANIFESTS, "HEAD")
     except (NetError, ValueError):
         return None
+    if status == 401 and "/" not in repository:
+        return False  # Docker Hub's official images are all public: no access means there is no such image
     return {200: True, 404: False}.get(status)
 
 
-def published_image(owner, repo):
-    """The image a project publishes under its own name, when one exists; None otherwise."""
+def published_image(owner, repo, tag="latest"):
+    """'image:tag' the project publishes under its own name, when one exists; None otherwise. The tag the compose
+    file asks for is tried first (projects often publish only version tags), then latest."""
     for image in (f"ghcr.io/{owner}/{repo}".lower(), f"{owner}/{repo}".lower()):
-        if tag_exists(image, "latest"):
-            return image
+        for t in dict.fromkeys((tag, "latest")):
+            if tag_exists(image, t):
+                return f"{image}:{t}"
     return None
 
 
