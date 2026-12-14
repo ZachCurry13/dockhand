@@ -1096,18 +1096,22 @@ class AppsTests(unittest.TestCase):
         truenas.nas_address = lambda: "192.0.2.7"
         picks, shown, opened = iter(["plex", "kuma"]), [], []
 
+        questions_seen = []
+
         def choose(q, options, default=None, always=False):
             shown.append(options)
+            questions_seen.append(q)
             want = next(picks)
             return next(o for o in options if o.startswith(want))
         ask.choose, apps.edit = choose, lambda name, dry, rows: opened.append(name)
         apps.sys.stdin = type("TTY", (), {"isatty": lambda self: True})()
         try:
-            apps.listing()
+            apps.listing(note="Nightly updates (2026-12-14 03:02): nothing needed")
         finally:
             truenas.midclt, ask.choose, apps.edit, apps.sys.stdin, truenas.nas_address = real
             ask._said.clear()
         self.assertEqual(shown[0], ["kuma  ix-app :1.23.0  :3001", "plex  catalog", "Leave"])
+        self.assertTrue(questions_seen[0].startswith("Nightly updates (2026-12-14 03:02)"))  # inside the box
         self.assertEqual((len(shown), opened), (2, ["kuma"]))
 
     def test_check_uses_truenas_flag_for_latest_and_tags_for_versions(self):

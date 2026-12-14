@@ -25,16 +25,18 @@ def image(cfg):
     return f"{i.get('repository', '?')}:{i.get('tag', '?')}"
 
 
-def listing(dry=False):
+def listing(dry=False, note=None):
+    """note: a line shown above the apps (last night's update result); inside the box, so nothing covers it."""
     apps = installed()
     ip = truenas.nas_address()
     rows = rows_for(apps)
     if not sys.stdin.isatty():  # piped or scripted: print and stop
-        print("\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1)) + (f"\nOpen an app at http://{ip}:<port>." if ip else ""))
+        print((note + "\n" if note else "") + "\n".join(f"{n:>3}. {r}" for n, r in enumerate(rows, 1))
+              + (f"\nOpen an app at http://{ip}:<port>." if ip else ""))
         return
     leave = "Leave"
     while True:
-        picked = ask.choose("ix-app = Custom App, editable here; :tag = its image tag (:latest follows the newest "
+        picked = ask.choose((note + "\n\n" if note else "") + "ix-app = Custom App, editable here; :tag = its image tag (:latest follows the newest "
                             "image, :2 stays on version 2). catalog = TrueNAS catalog app, edit it in TrueNAS."
                             + (f" Open an app at http://{ip}:<port>." if ip else ""),
                             rows + [leave], default=leave, always=True)

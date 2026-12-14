@@ -12,10 +12,10 @@ def run(word, target, dry):
         sys.exit(f"Which app? dockhand {word} <number or name> (dockhand list shows them)")
     if word in ("list", "check", "nightly"):
         companions.repair_all()
-    if word in ("list", "check") and nightly.last():
+    if word == "check" and nightly.last():
         print(nightly.last())
     if word == "list":
-        apps.listing(dry)
+        apps.listing(dry, nightly.last())
     elif word == "edit":
         apps.edit(target, dry)
     elif word == "remove":
