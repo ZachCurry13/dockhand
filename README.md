@@ -81,6 +81,7 @@ dockhand <GitHub link or image>   # install an app
 dockhand list                     # installed apps: port, companions, state if not running; pick one to edit
 dockhand edit <number or name>    # change a Custom App: version, ports, environment, limits, GPU
 dockhand check                    # newer versions for every app, release notes, update with undo
+dockhand restart <number or name> # stop and start an app and its companions (also: start, stop)
 dockhand logs <number or name>    # why an app doesn't run: its last log lines and TrueNAS's errors
 dockhand remove <number or name>  # remove a Custom App and its companions; folders stay
 dockhand setup                    # change saved settings, shared folders and default limits
@@ -224,6 +225,9 @@ Apps, edited in TrueNAS.
 ## When something doesn't work
 - **An app doesn't start:** `dockhand logs <app>` shows its last log lines and
   TrueNAS's last errors for it. Older errors there may already be fixed.
+- **A start or stop seems stuck:** Ctrl-C only stops the waiting; TrueNAS keeps
+  working. `dockhand restart <app>` shows the job that is still running and asks
+  whether to cancel it. A large download can look stuck, so give it a while.
 - **"503", "EOF" or "timed out" while pulling:** the image registry was
   unreachable for a moment; run the same command again later. An install that
   stopped half-way picks up where it stopped.

@@ -801,6 +801,39 @@ class ManageTests(unittest.TestCase):
         self.assertTrue(errors[0].endswith("503 Unavailable") and len(errors[0]) < 500)
 
 
+class ControlTests(unittest.TestCase):
+    def run_control(self, action, jobs=(), answer=True):
+        from dockhand import control
+        calls, pending = [], list(jobs)
+
+        def midclt(method, *params, **kw):
+            if method == "core.get_jobs":
+                return list(pending)
+            calls.append((method,) + params)
+            if method == "core.job_abort":
+                pending.clear()
+
+        real = (truenas.midclt, truenas.wait_running, control.installed, control.helpers_of, ask.yes)
+        truenas.midclt, truenas.wait_running = midclt, lambda n: "RUNNING"
+        control.installed = lambda: [{"name": "fam", "custom": True, "state": "STOPPED"}]
+        control.helpers_of = lambda name, apps: ["fam-db"]
+        ask.yes = lambda q, default: answer
+        try:
+            control.run(action, "fam")
+        finally:
+            truenas.midclt, truenas.wait_running, control.installed, control.helpers_of, ask.yes = real
+        return calls
+
+    def test_restart_stops_the_app_first_and_starts_companions_first(self):
+        self.assertEqual(self.run_control("restart"), [("app.stop", "fam"), ("app.stop", "fam-db"),
+                                                       ("app.start", "fam-db"), ("app.start", "fam")])
+
+    def test_stuck_job_is_canceled_only_on_yes(self):
+        job = {"id": 7, "method": "app.start", "progress": {"percent": 20, "description": "Starting 'fam' app"}}
+        self.assertEqual(self.run_control("start", [job])[0], ("core.job_abort", 7))
+        self.assertEqual(self.run_control("start", [job], answer=False), [])
+
+
 class PickTagTests(unittest.TestCase):
     def pick(self, versions):
         real = (net.latest_release, registry.tag_exists, ask.ask)

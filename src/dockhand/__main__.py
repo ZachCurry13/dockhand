@@ -143,7 +143,7 @@ def main():
                                      epilog="Commands: dockhand <link>, list, edit <app>, check, logs <app>, remove <app>, "
                                             "setup, update, version, help. (nightly: run by TrueNAS's cron job)")
     parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app), or a command")
-    parser.add_argument("target", nargs="?", help="for edit, logs and remove: the app's number from dockhand list, or its name")
+    parser.add_argument("target", nargs="?", help="for edit, logs, remove, start, stop and restart: the app's number from dockhand list, or its name")
     parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
     parser.add_argument("--compose", help="use a local compose file instead of a link")
     parser.add_argument("--dry-run", action="store_true", help="ask everything, install nothing, print the result")
