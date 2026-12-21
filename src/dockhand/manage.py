@@ -1,5 +1,7 @@
 """dockhand remove and dockhand logs: take an app away (with its companions), or see why it doesn't run."""
+import re
 import subprocess
+import time
 
 from . import ask, companions, truenas
 from .apps import find, installed
@@ -57,13 +59,13 @@ def logs(target):
     name = app["name"]
     print(f"{name} is {app['state'].lower()}.")
     try:
-        found = subprocess.run(["docker", "ps", "-a", "--filter", f"label=com.docker.compose.project=ix-{name}",
-                                "--format", "{{.Names}}"], capture_output=True, text=True, timeout=30).stdout.split()
+        found = containers(name)
         for c in found[:5]:
             out = subprocess.run(["docker", "logs", "--tail", "30", c], capture_output=True, text=True, timeout=30)
             print(f"\n--- last lines from {c} ---\n{(out.stdout + out.stderr)[-8000:].rstrip() or '(nothing)'}")
         if not found:
-            print("\nNo container: TrueNAS couldn't create it. Its reason is below.")
+            print("\nTrueNAS is still starting it, perhaps downloading the image. Give it a few minutes."
+                  if app["state"] == "DEPLOYING" else "\nNo container: TrueNAS couldn't create it. Its reason is below.")
     except (OSError, subprocess.TimeoutExpired) as e:
         print(f"Docker didn't answer: {e}")
     errors = lifecycle_errors(name)
@@ -72,7 +74,29 @@ def logs(target):
         print("\n".join(errors))
 
 
-def lifecycle_errors(name, path=LIFECYCLE, count=3):
+def containers(name):
+    """The app's containers: found by TrueNAS's compose label, or by their name (a leftover has no label)."""
+    found = []
+    for flt in (f"label=com.docker.compose.project=ix-{name}", f"name=^ix-{name}-{name}-"):
+        out = subprocess.run(["docker", "ps", "-a", "--filter", flt, "--format", "{{.Names}}"],
+                             capture_output=True, text=True, timeout=30).stdout.split()
+        found += [c for c in out if c not in found]
+    return found
+
+
+def aged(line, now):
+    """Put how old a log entry is in front of it: the log keeps entries long after they were fixed."""
+    try:
+        then = time.mktime(time.strptime(line[1:20], "%Y/%m/%d %H:%M:%S"))
+    except ValueError:
+        return line
+    hours = int((now - then) // 3600)
+    if hours < 1:
+        return line
+    return f"({hours} hours ago) {line}" if hours < 48 else f"({hours // 24} days ago, probably fixed since) {line}"
+
+
+def lifecycle_errors(name, path=LIFECYCLE, count=3, now=None):
     """The last few errors TrueNAS logged for this app, each cut to its end, where the reason is."""
     try:
         with open(path, "rb") as f:
@@ -82,4 +106,5 @@ def lifecycle_errors(name, path=LIFECYCLE, count=3):
     except OSError:
         return []
     hits = [line for line in text.splitlines() if f"'{name}' app" in line]
-    return [(line[:22] + " ..." + line[-SHOWN:]) if len(line) > SHOWN + 30 else line for line in hits[-count:]]
+    now = now or time.time()
+    return [aged((line[:22] + " ..." + line[-SHOWN:]) if len(line) > SHOWN + 30 else line, now) for line in hits[-count:]]

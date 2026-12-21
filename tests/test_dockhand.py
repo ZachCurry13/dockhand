@@ -657,6 +657,14 @@ class ProgressTests(unittest.TestCase):
         self.assertIn("Status: pulling 50%", out.getvalue())
         self.assertNotIn('"ok"', out.getvalue())  # the result line isn't shown as progress
 
+    def test_quiet_job_shows_the_wait(self):
+        import io
+        from dockhand import progress
+        script = "import time; print('Status: pulling', flush=True); time.sleep(1.2); print('{}')"
+        out = io.StringIO()
+        progress.run_job([sys.executable, "-c", script], 30, out, tick=0.4)
+        self.assertIn("Status: pulling (0 min 0 s; TrueNAS is still on it)", out.getvalue())
+
     def test_job_timeout(self):
         import io
         from dockhand import progress
@@ -799,6 +807,14 @@ class ManageTests(unittest.TestCase):
         errors = manage.lifecycle_errors("fam", path)
         self.assertEqual(len(errors), 1)
         self.assertTrue(errors[0].endswith("503 Unavailable") and len(errors[0]) < 500)
+
+    def test_old_log_entries_say_how_old_they_are(self):
+        from dockhand import manage
+        now = time.mktime(time.strptime("2026/12/20 22:00:00", "%Y/%m/%d %H:%M:%S"))
+        self.assertTrue(manage.aged("[2026/09/24 10:36:46] (ERROR) x", now).startswith("(87 days ago"))
+        self.assertTrue(manage.aged("[2026/12/20 15:00:00] x", now).startswith("(7 hours ago)"))
+        self.assertEqual(manage.aged("[2026/12/20 21:50:00] x", now), "[2026/12/20 21:50:00] x")
+        self.assertEqual(manage.aged("no date here", now), "no date here")
 
 
 class ControlTests(unittest.TestCase):

@@ -225,8 +225,9 @@ Apps, edited in TrueNAS.
 ## When something doesn't work
 - **An app doesn't start:** `dockhand logs <app>` shows its last log lines and
   TrueNAS's last errors for it. Older errors there may already be fixed.
-- **A start or stop seems stuck:** Ctrl-C only stops the waiting; TrueNAS keeps
-  working. `dockhand restart <app>` shows the job that is still running and asks
+- **A start or stop seems stuck:** a start can take minutes (the image may be
+  downloading), and while TrueNAS is quiet Dockhand shows how long it has
+  waited. Ctrl-C only stops the waiting; TrueNAS keeps working. `dockhand restart <app>` shows the job that is still running and asks
   whether to cancel it. A large download can look stuck, so give it a while.
 - **"503", "EOF" or "timed out" while pulling:** the image registry was
   unreachable for a moment; run the same command again later. An install that
