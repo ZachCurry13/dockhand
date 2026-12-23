@@ -20,13 +20,13 @@ def run(word, target, dry):
     elif word == "edit":
         apps.edit(target, dry)
     elif word in CONTROL:
-        control.run(word, target)
+        control.run(word, target, dry)
     elif word == "remove":
-        manage.remove(target)
+        manage.remove(target, dry)
     elif word == "logs":
         manage.logs(target)
     elif word == "nightly":
-        nightly.run(apps.installed())
+        nightly.run(apps.installed(), dry)
     elif word == "check":
         found = versions.check()
         if found and sys.stdin.isatty():

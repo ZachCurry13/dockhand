@@ -28,6 +28,9 @@ def image(cfg):
 def listing(dry=False, note=None):
     """note: a line shown above the apps (last night's update result); inside the box, so nothing covers it."""
     apps = installed()
+    if not apps:
+        print("No apps installed yet. Install one with: dockhand <GitHub link or image>")
+        return
     ip = truenas.nas_address()
     rows = rows_for(apps)
     if not sys.stdin.isatty():  # piped or scripted: print and stop
@@ -114,7 +117,7 @@ def edit(pick, dry=False, apps=None):
 
 def edit_tag(name, cfg):
     img = cfg["image"]
-    newer = registry.newer_tag(img["tag"], registry.tags(img["repository"]) or [])
+    newer, _ = registry.newest_tag(img["repository"], img["tag"])
     if newer:
         ask.say(f"  Newest version like this one: {newer}")
 
@@ -155,14 +158,13 @@ def edit_env(name, cfg):
             return None if truenas.ENV_NAME_RE.match(a) else "letters, digits and _ only"
         picked = ask.ask("Variable name", "", valid, always=True)
     entry = next((e for e in envs if e["name"] == picked), None)
+    if entry and ask.choose(picked, ["Change its value", "Remove it"], default="Change its value",
+                            always=True) == "Remove it":
+        envs.remove(entry)  # an empty answer can't mean "remove": it gives the current value back
+        return [f"Env       {picked} removed"]
     secret = ask.looks_secret(picked)
     value = ask.secret(f"{picked} (Enter keeps it)") if secret else ask.ask(
-        f"{picked} (empty to remove it)", entry["value"] if entry else "", always=True)
-    if secret and not value:
-        return []
-    if entry and not value and ask.yes(f"Remove {picked}?", False):
-        envs.remove(entry)
-        return [f"Env       {picked} removed"]
+        f"{picked}", entry["value"] if entry else "", always=True)
     if not value or (entry and entry["value"] == value):
         return []
     if entry:

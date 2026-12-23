@@ -21,28 +21,52 @@ def floating(tag):
     return not re.search(r"\d", tag or "")
 
 
-def run(installed):
-    """Update what needs it; returns {"time", "updated", "failed", "pruned"} and saves it for list and check."""
-    done = {"time": time.strftime("%Y-%m-%d %H:%M"), "updated": [], "failed": [], "skipped": [], "pruned": 0}
+def update(name, cfg, done):
+    """Snapshot, pull and redeploy one app, and record how it went."""
+    why = ""
+    try:
+        updates.snapshot(name, cfg)
+        truenas.midclt("app.pull_images", name, {"redeploy": True}, job=True, timeout=1800)
+        state = truenas.wait_running(name)
+    except truenas.TrueNASError as e:
+        why = str(e)
+        state = truenas.app_state(name)
+    if state == "RUNNING" and not why:
+        done["updated"].append(name)
+    elif state == "RUNNING":  # the pull failed (the registry was down, say): it still runs the old version
+        done["unchanged"].append(name)
+        print(f"{name}: the nightly update failed ({why}); it still runs the old version.", file=sys.stderr)
+    else:
+        done["failed"].append(name)
+        print(f"{name} is {state.lower()} after its nightly update{f' ({why})' if why else ''}; see: dockhand logs "
+              f"{name}", file=sys.stderr)  # stderr reaches TrueNAS's alert email, if set up
+
+
+def run(installed, dry=False):
+    """Update what needs it; returns {"time", "updated", "failed", ...} and saves it for list and check.
+    One app's trouble never stops the others. dry: say what would be updated, change nothing."""
+    done = {"time": time.strftime("%Y-%m-%d %H:%M"), "updated": [], "failed": [], "unchanged": [], "skipped": [],
+            "pruned": 0}
     for app in (a for a in installed if a["custom"]):
-        cfg = truenas.midclt("app.config", app["name"]) or {}
-        tag = (cfg.get("image") or {}).get("tag", "")
-        if app["image_update"] and floating(tag) and app.get("state") != "RUNNING":
-            done["skipped"].append(app["name"])  # stopped on purpose, maybe: a redeploy would start it
-        elif app["image_update"] and floating(tag):
-            try:
-                updates.snapshot(app["name"], cfg)
-                truenas.midclt("app.pull_images", app["name"], {"redeploy": True}, job=True, timeout=1800)
-                state = truenas.wait_running(app["name"])
-            except truenas.TrueNASError as e:
-                state = str(e)
-            (done["updated"] if state == "RUNNING" else done["failed"]).append(app["name"])
-            if state != "RUNNING":
-                print(f"{app['name']} is {state} after its nightly update; see: dockhand logs {app['name']}",
-                      file=sys.stderr)  # stderr reaches TrueNAS's alert email, if set up
-        for ds in updates.app_datasets(app["name"], cfg):
-            done["pruned"] += prune(ds)
+        name = app["name"]
+        try:
+            cfg = truenas.midclt("app.config", name) or {}
+            due = app["image_update"] and floating((cfg.get("image") or {}).get("tag", ""))
+            if due and app.get("state") != "RUNNING":
+                done["skipped"].append(name)  # stopped on purpose, maybe: a redeploy would start it
+            elif due and dry:
+                ask.say(f"  --dry-run: would update {name}")
+            elif due:
+                update(name, cfg, done)
+            if not dry:
+                for ds in updates.app_datasets(name, cfg):
+                    done["pruned"] += prune(ds)
+        except truenas.TrueNASError as e:
+            done["failed"].append(name)
+            print(f"{name}: {e}", file=sys.stderr)
     ask.flush()
+    if dry:
+        return done
     os.makedirs(os.path.dirname(RESULT), exist_ok=True)
     with open(RESULT, "w") as f:
         json.dump(done, f)
@@ -64,8 +88,11 @@ def prune(dataset, keep=KEEP):
     old = sorted({s["snapshot_name"] for s in mine}, reverse=True)[keep:]
     gone = 0
     for s in (s for s in mine if s["snapshot_name"] in old):
-        truenas.midclt("pool.snapshot.delete", s["id"])
-        gone += 1
+        try:
+            truenas.midclt("pool.snapshot.delete", s["id"])
+            gone += 1
+        except truenas.TrueNASError:
+            pass  # held, or a clone needs it: leave it, tomorrow night tries again
     return gone
 
 
@@ -78,7 +105,9 @@ def last():
         return None
     failed = f"; NOT running after the update: {', '.join(r['failed'])} (dockhand logs <app>)" if r.get("failed") else ""
     skipped = f"; not running, so left alone: {', '.join(r['skipped'])}" if r.get("skipped") else ""
-    return f"Nightly updates ({r.get('time')}): {', '.join(r.get('updated') or []) or 'nothing needed'}{failed}{skipped}"
+    kept = f"; update failed, still on the old version: {', '.join(r['unchanged'])}" if r.get("unchanged") else ""
+    return (f"Nightly updates ({r.get('time')}): {', '.join(r.get('updated') or []) or 'nothing needed'}"
+            f"{failed}{kept}{skipped}")
 
 
 def schedule(on):

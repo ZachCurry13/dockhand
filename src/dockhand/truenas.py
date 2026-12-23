@@ -171,23 +171,32 @@ def app_state(name):
     return next((a.get("state", "?") for a in found if a.get("name") == name), "MISSING")
 
 
-def wait_running(name, seconds=90, sleep=time.sleep):
-    """Wait while the app deploys; return its last state. A crash loop shows as STOPPED."""
-    state = app_state(name)
-    for _ in range(seconds // 5):
+def wait_running(name, seconds=90, sleep=time.sleep, settle=15):
+    """Wait while the app deploys; return its last state. An app seen RUNNING must still be running `settle`
+    seconds later: a crash loop is RUNNING for a moment each round, then STOPPED."""
+    state, waited = app_state(name), 0
+    while waited < seconds:
         if state == "RUNNING":
-            break
+            sleep(settle)
+            waited += settle
+            state = app_state(name)
+            if state == "RUNNING":
+                return state
+            continue
         sleep(5)
+        waited += 5
         state = app_state(name)
     return state
 
 
 def update_app(name, values, sleep=time.sleep):
     """Save new values, then make sure the app runs on them. TrueNAS keeps an old container
-    when the app was not running (seen on 25.10), so a stop and start follows when needed."""
+    when the app was not running (seen on 25.10), so a stop and start follows when it is STOPPED."""
     midclt("app.update", name, {"values": values}, job=True, timeout=1800)
     state = wait_running(name, sleep=sleep)
-    if state != "RUNNING":
+    if state == "DEPLOYING":  # still starting (a big first start, a database migration): wait, never stop it
+        state = wait_running(name, seconds=300, sleep=sleep)
+    if state == "STOPPED":
         midclt("app.stop", name, job=True, timeout=600)
         midclt("app.start", name, job=True, timeout=1800)
         state = wait_running(name, sleep=sleep)

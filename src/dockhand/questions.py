@@ -148,22 +148,26 @@ def free_port(start, taken, proto, busy=None):
 def pick_ports(spec, taken, busy=None, start=None):
     """taken: ports other apps publish. busy(port, proto): is anything else listening there.
     start: hand out NAS ports from here (new apps); None keeps the current ones as defaults (edit)."""
-    ports = []
+    ports, mine = [], set()  # mine: (number, protocol) given in this app; 53 may serve tcp and udp both
     for host, container, proto in spec["ports"]:
         if start is not None:
             host = free_port(max(start, 1024), taken, proto, busy)
             if host > 65535:
                 raise ComposeError(f"no free NAS port from {start} up")
-        def check(a):
+        def check(a, proto=proto):
             if not a.isdigit() or not 1 <= int(a) <= 65535:
                 return "type a port number"
             if int(a) in taken:
                 return f"port {a} is already used by another app"
+            if (int(a), proto) in mine:
+                return f"port {a}/{proto} is already used by this app"
             if busy and busy(int(a), proto):
                 return f"port {a} is already in use on the NAS"
             return None
         chosen = int(ask.ask(f"NAS port for container port {container}/{proto}", host or container, check))
-        taken.add(chosen)
+        mine.add((chosen, proto))
+        if start is not None:
+            taken.add(chosen)  # new apps get a different number for each port
         ports.append((chosen, container, proto))
     return ports
 

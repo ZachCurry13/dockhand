@@ -4,22 +4,13 @@ import re
 
 from . import ask, net, registry, truenas, updates
 from .apps import installed
+from .registry import github_of
 
 NOTES = 5  # releases shown per app
 
 
 def numbers(tag):
     return tuple(int(n) for n in re.findall(r"\d+", tag))
-
-
-def github_of(repository):
-    """ghcr.io/owner/repo or a Docker Hub owner/repo -> (owner, repo) to try on GitHub, else None."""
-    parts = repository.split("/")
-    if len(parts) == 3 and parts[0] == "ghcr.io":
-        return parts[1], parts[2]
-    if len(parts) == 2 and "." not in parts[0]:
-        return parts[0], parts[1]
-    return None
 
 
 def notes(repository, current, new):
@@ -40,14 +31,16 @@ def custom_finding(app):
     repo, tag = img.get("repository", ""), img.get("tag", "")
     if not any(c.isdigit() for c in tag):
         if not app["image_update"]:
+            if app.get("state") in ("STOPPED", "STOPPING", "CRASHED"):  # TrueNAS only checks running apps
+                return f"{app['name']}: '{tag}': can't tell while the app is {app['state'].lower()}", None
             return f"{app['name']}: '{tag}' is up to date", None
         return f"{app['name']}: TrueNAS says a newer '{tag}' image is out", {"repo": repo, "from": tag, "to": tag}
-    listed = registry.tags(repo)
-    newer = registry.newer_tag(tag, listed or [])
-    if listed is None:
+    newer, note = registry.newest_tag(repo, tag)
+    if note is None:
         return f"{app['name']}: can't read the versions of {repo}", None
+    partial = " (the registry lists more tags than Dockhand reads; a newer one may exist)" if note else ""
     if not newer:
-        return f"{app['name']}: {tag} is the newest {repo} version like it", None
+        return f"{app['name']}: {tag} is the newest {repo} version like it{partial}", None
     return f"{app['name']}: {repo} {tag} -> {newer}", {"repo": repo, "from": tag, "to": newer}
 
 

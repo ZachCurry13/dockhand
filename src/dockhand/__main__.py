@@ -4,10 +4,10 @@ import json
 import secrets
 import sys
 
-from . import __version__, ask, commands, companions, compose, truenas, updater, updates
+from . import __version__, ask, commands, companions, compose, net, truenas, updater, updates
 from .compose import ComposeError
 from .net import NetError
-from .questions import PORT_START, host_value, STORAGE_LABELS, pick_env, pick_limits, pick_ports, pick_storage, pick_tag, setup
+from .questions import PORT_START, host_value, STORAGE_LABELS, pick_env, pick_limits, pick_parent, pick_ports, pick_storage, pick_tag
 from .report import summary
 from .source import get_compose, use_published_image
 from .startup import auto_update, get_settings, offline, truenas_warning
@@ -50,7 +50,8 @@ def run(args):
         kept = {} if offline() else companions.installed_envs(app, needs)
         for name in kept:
             ask.say(f"  {name} is already installed (an earlier try); Dockhand keeps it and uses its settings.")
-        known = {k: v for envs in kept.values() for k, v in envs.items()}
+        known = {**companions.known_variables(app, kept, compose.load_services(text)),
+                 **{k: v for envs in kept.values() for k, v in envs.items()}}
         raw = "\n".join(compose.carried_text(compose.load_services(text), s) for s in [service] + needs)
         required = compose.required_variables(raw)
         filled = {}
@@ -71,7 +72,7 @@ def run(args):
                     ask.say(f"  Dockhand made a strong {var}; it is saved in the apps' settings in TrueNAS.")
             else:
                 filled[var] = ask.ask(question, "", (lambda a: None if a else "this value is required") if must else None)
-        svc = compose.use_dotenv(compose.load_services(compose.substitute(text, filled)), filled)[service]
+        svc = compose.use_dotenv(compose.load_filled(text, filled), filled)[service]
         use_published_image(service, svc, source)
         spec = compose.to_spec(service, svc)
 
@@ -88,7 +89,7 @@ def run(args):
             style = ask.choose("Store this app's files as", list(STORAGE_LABELS.values()),
                                default=STORAGE_LABELS[prefs["storage"]])
             if style == STORAGE_LABELS["datasets"]:
-                parent = prefs.get("parent") or setup(offline(), {**prefs, "storage": "datasets"})["parent"]
+                parent = prefs.get("parent") or pick_parent(offline(), "")
                 appdir = ask.ask("App dataset", f"/mnt/{parent}/{app}", truenas.check_host_path)
                 fast = prefs.get("folders", {}).get("fast")
                 fastdir = f"/mnt/{fast}/{app}" if fast else None
@@ -111,7 +112,7 @@ def run(args):
         gpu = spec["gpu"] and ask.yes("The app asks for the graphics chip (/dev/dri). Pass the NAS's Intel/AMD GPU to it?", True)
         values = truenas.build_values(spec, tz=tz, uid=uid, gid=gid, ports=ports, storage=storage, env=env,
                                       custom_user=not image_switches_user, limits=limits, gpu=gpu)
-        extra = companions.plan(app, compose.use_dotenv(compose.load_services(compose.substitute(text, filled)), filled), needs, prefs,
+        extra = companions.plan(app, compose.use_dotenv(compose.load_filled(text, filled), filled), needs, prefs,
                                 (appdir, fastdir), tz, uid, gid, {v for v in filled.values() if v}, kept)
         if needs:
             values["networks"] = companions.joining(app, service)
@@ -140,8 +141,9 @@ def run(args):
 
 def main():
     parser = argparse.ArgumentParser(prog="dockhand", description=__doc__,
-                                     epilog="Commands: dockhand <link>, list, edit <app>, check, logs <app>, remove <app>, "
-                                            "setup, update, version, help. (nightly: run by TrueNAS's cron job)")
+                                     epilog="Commands: dockhand <link>, list, edit <app>, check, start <app>, stop <app>, "
+                                            "restart <app>, logs <app>, remove <app>, setup, update, version, help. "
+                                            "(nightly: run by TrueNAS's cron job)")
     parser.add_argument("link", nargs="?", help="GitHub link or image name (ghcr.io/owner/app), or a command")
     parser.add_argument("target", nargs="?", help="for edit, logs, remove, start, stop and restart: the app's number from dockhand list, or its name")
     parser.add_argument("--version", action="version", version=f"dockhand {__version__}")
@@ -159,8 +161,10 @@ def main():
         print(f"dockhand {__version__}")
         return
     if args.link == "update":
-        tag = updater.newer()
-        if tag:
+        tag = net.latest_release(*updater.REPO)
+        if tag is None:
+            print(f"Couldn't reach GitHub to look for a newer release; staying on Dockhand {__version__}.")
+        elif updater.is_newer(tag):
             updater.update(print, restart=False, tag=tag)
         else:
             print(f"Dockhand {__version__} is the newest release.")

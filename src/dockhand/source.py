@@ -66,7 +66,7 @@ def use_published_image(name, svc, source):
         return
     image, tag, missing = svc.get("image"), "latest", False
     if image:
-        repo, tag = compose.split_image(image)
+        repo, tag = compose.split_image(compose.drop_digest(image))
         exists = registry.tag_exists(repo, tag)
         if exists is True or (exists is None and not svc.get("build")):
             return  # it is published, or can't be checked: leave it

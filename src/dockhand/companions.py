@@ -1,26 +1,45 @@
 """Apps that need other containers beside them (a database, a cache): each becomes its own Custom App,
 and all of them join one Docker network that Dockhand makes, so they find each other by service name."""
+import re
 import subprocess
 
 from . import ask, compose, truenas
-from .questions import pick_env, pick_storage
+from .questions import pick_env, pick_storage, slug
 
 PREFIX = "dockhand-"  # networks Dockhand makes: dockhand-<app>
 
 
 def find(services, main):
-    """Every service the main one needs, directly or through others; auto-updaters are left out."""
-    found, todo = [], [main]
-    while todo:
-        for dep in compose.companions(services, todo.pop()):
-            if dep != main and dep not in found and not compose.role(services[dep]).startswith("auto-updater"):
+    """Every service the main one needs, directly or through others, in the order to install them: what a service
+    needs comes before it. Auto-updaters are left out, and so is whatever merely depends on the app."""
+    found, seen = [], {main}
+
+    def visit(name):
+        for dep in compose.needs(services, name):
+            if dep not in seen and not compose.role(services[dep]).startswith("auto-updater"):
+                seen.add(dep)
+                visit(dep)
                 found.append(dep)
-                todo.append(dep)
+    visit(main)
     return found
 
 
 def app_name(app, dep):
-    return f"{app}-{dep}"[:40].rstrip("-")
+    """The Custom App for a companion service; TrueNAS app names take no underscores or capitals."""
+    return slug(f"{app}-{dep}")
+
+
+def known_variables(app, kept, services):
+    """Compose variables (${DB_PASSWORD}) whose value an already installed companion holds under another name
+    (POSTGRES_PASSWORD: ${DB_PASSWORD}), so a resumed install reuses it and the app matches its database."""
+    out = {}
+    for dep, svc in services.items():
+        have = kept.get(app_name(app, dep)) or {}
+        for key, value in compose.parse_env((svc or {}).get("environment")).items():
+            m = re.fullmatch(r"\$\{(\w+)[^}]*\}|\$(\w+)", value.strip())
+            if m and have.get(key):
+                out[m.group(1) or m.group(2)] = have[key]
+    return out
 
 
 def installed_envs(app, needs):

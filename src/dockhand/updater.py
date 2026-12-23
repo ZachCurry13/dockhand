@@ -2,6 +2,7 @@
 import hashlib
 import os
 import re
+import shutil
 import subprocess
 import sys
 
@@ -26,10 +27,14 @@ def own_file():
     return None
 
 
+def is_newer(tag):
+    return bool(parse(tag) and parse(__version__) and parse(tag) > parse(__version__))
+
+
 def newer():
     """The newest release tag when it is newer than this copy, else None."""
     tag = net.latest_release(*REPO)
-    return tag if parse(tag) and parse(__version__) and parse(tag) > parse(__version__) else None
+    return tag if is_newer(tag) else None
 
 
 def expected_sum(sums_text, name="dockhand.pyz"):
@@ -62,6 +67,7 @@ def update(say, restart=True, tag=None):
             raise ValueError("the new copy didn't start")
         with open(path, "rb") as old, open(path + ".old", "wb") as keep:
             keep.write(old.read())
+        shutil.copymode(path, tmp)  # keep the executable bit when it was run as ./dockhand.pyz
         os.replace(tmp, path)  # one step: a failed run leaves the old copy in place
     except (net.NetError, OSError, ValueError, subprocess.SubprocessError) as e:
         if os.path.exists(tmp):

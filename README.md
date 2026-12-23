@@ -97,7 +97,11 @@ TrueNAS restarts the app.
 **Checking for updates.** `dockhand check` lists every app with a newer
 version: Custom Apps pinned to a version (from the image registry), Custom
 Apps on `latest` (TrueNAS's own note that a newer image is out) and catalog
-apps (updated in TrueNAS). For images from GitHub it shows the release notes.
+apps (updated in TrueNAS). For images from GitHub it shows the release notes. Versions come from the
+registry (up to 5,000 tags); an image with more is cut off, so Dockhand also
+asks GitHub for the project's newest release and says when it could only read
+part of the list. An app that is stopped can't be checked for a newer `latest`
+image: TrueNAS only looks at running apps.
 It then offers to update each Custom App, No by default. Before updating it
 takes a ZFS snapshot of the app's own datasets (never shared folders such as
 Movies); if the app doesn't run afterwards, it offers the old settings and
@@ -111,9 +115,12 @@ update apps on `latest` every night. Yes adds a cron job in TrueNAS (System →
 Advanced Settings → Cron Jobs, at 3 AM; change the time there), No removes it.
 Each night it updates Custom Apps on a tag without a version number (`latest`,
 `stable`) when TrueNAS reports a newer image, with a snapshot first, and checks
-each app runs afterwards. Pinned versions and catalog apps are never changed
-overnight. An app that doesn't run afterwards is left as it is, with its
-snapshot; `dockhand list` and `dockhand check` show last night's result, and
+each app runs afterwards (and still runs 15 seconds later, which catches a crash
+loop). Pinned versions and catalog apps are never changed overnight. An app that
+doesn't run afterwards is left as it is, with its snapshot. If the new image
+couldn't be downloaded (the registry was down), the app keeps running its old
+version and `dockhand list` says so. One app's trouble never stops the others.
+`dockhand list` and `dockhand check` show last night's result, and
 TrueNAS emails the error if email is set up. It then keeps the newest 7
 Dockhand snapshots (`dockhand-<date>-<time>`) of each app and deletes older
 ones; other snapshots are never touched.
@@ -129,7 +136,9 @@ Images that need a login are left to TrueNAS, without the bar.
 
 **Apps that need other containers.** When the app depends on others
 (`depends_on`, such as a database or a cache), each becomes its own Custom
-App named `<app>-<service>`, installed first and checked to be running.
+App named `<app>-<service>`, installed first and checked to be running; what a
+container needs is installed before it. Containers that merely depend on the
+app (a proxy in front of it) are not installed.
 They all join a Docker network Dockhand makes, `dockhand-<app>`, and keep
 their compose names on it, so the app's settings (`DB_HOST=db`) work as
 written. Companions publish no ports, so a database isn't reachable from the
@@ -145,7 +154,7 @@ stopped and restarted, so leave room. When a compose file asks for the graphics
 chip (`/dev/dri`), Dockhand offers TrueNAS's Intel/AMD GPU switch instead.
 RAM folders (`tmpfs:`) are carried over with their size.
 
-Options: `--dry-run` (show what would be installed or changed), `--compose <file>`
+Options: `--dry-run` (show what would be installed, changed, removed, started or stopped), `--compose <file>`
 (a compose file that isn't on GitHub), `--no-update` (skip the update check
 this once).
 
@@ -192,10 +201,12 @@ step 1 once.
 
 ## What it won't do
 - Overwrite an app that already exists, or change catalog apps.
-- Turn on privileged mode, extra capabilities, devices (other than the GPU), host networking or a
-  Docker socket mount, or keep a port bound to one address (such as
-  `127.0.0.1`). It names each one it skipped; add them in **Edit** if
-  the app really needs them.
+- Turn on privileged mode, extra capabilities, devices (other than the GPU), host networking, a
+  network mode that goes through another container (a VPN container, say), a
+  Docker socket mount, a mount of the NAS's own files (`/proc`, `/etc/...`; the
+  time zone comes in as `TZ`) or port ranges, or keep a port bound to one
+  address (such as `127.0.0.1`). It names each one it skipped; add them in
+  **Edit** if the app really needs them.
 - Install a service built from source (`build:`) when the project publishes
   no image under its own name. An image pinned by digest keeps its tag only.
 - Read `env_file:` files other than `.env`. For `.env`, the values Dockhand
@@ -253,11 +264,16 @@ make test     # unit tests, no network
 make build    # tests, then dist/dockhand.pyz and dist/SHA256SUMS
 ```
 Source is in `src/dockhand/`: `source.py` finds where the app comes from (a
-compose file, a repository or an image), `compose.py` reads the compose file,
+compose file, a repository or an image), `compose.py` reads the compose file
+(`variables.py` its `${VARIABLES}`, `yamlload.py` its numbers),
 `net.py` talks to GitHub, `registry.py` to image registries, `truenas.py`
 builds the Custom App settings and calls `midclt`, `questions.py` holds the
 setup and per-app questions (`ask.py` the dialog boxes and prompts),
 `settings.py` keeps the saved preferences, and `__main__.py` runs the steps.
+The commands on installed apps are in `commands.py`: `apps.py` (list, edit),
+`updates.py` and `versions.py` (updating with an undo), `control.py` (start,
+stop, restart), `manage.py` (remove, logs), `nightly.py` (the nightly job) and
+`companions.py` (apps with a database beside them).
 The version is in `__init__.py`; bump it with each release tag (`v` plus that
 version), and attach both `dist/dockhand.pyz` and `dist/SHA256SUMS` to the
 release, or installed copies won't update to it.

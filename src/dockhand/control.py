@@ -2,7 +2,7 @@
 import sys
 import time
 
-from . import ask, companions, truenas
+from . import ask, truenas
 from .apps import installed
 from .manage import helpers_of, pick
 
@@ -40,11 +40,14 @@ def step(action, name):
     truenas.midclt(f"app.{action}", name, job=True, timeout=1800 if action == "start" else 600)
 
 
-def run(action, target):
+def run(action, target, dry=False):
     apps = installed()
     app = pick(target, apps)
     name = app["name"]
     helpers = helpers_of(name, apps) if app["custom"] else []
+    if dry:
+        ask.say(f"--dry-run: would {action} {' and '.join([name] + helpers)}. Nothing changed.")
+        return
     try:
         if not clear_stuck([name] + helpers):
             ask.say("  Nothing changed.")
@@ -55,6 +58,7 @@ def run(action, target):
         if action != "stop":
             for n in helpers + [name]:  # databases and the like before the app
                 step("start", n)
+                print(f"  Checking that {n} stays up...")  # takes a few seconds: a crash loop shows up late
                 state = truenas.wait_running(n)
                 if state != "RUNNING":
                     sys.exit(f"{n} is {state.lower()}, not running. See why: dockhand logs {n}")

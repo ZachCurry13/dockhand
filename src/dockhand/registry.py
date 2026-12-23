@@ -3,7 +3,7 @@ import json
 import re
 import urllib.parse
 
-from .net import NetError, request
+from .net import NetError, latest_release, request
 
 MANIFESTS = ", ".join([
     "application/vnd.oci.image.index.v1+json",
@@ -104,15 +104,57 @@ def image_config(repository, tag):
         return None
 
 
-def tags(repository):
-    """The tags a registry lists for an image, or None when it can't be read."""
-    try:
-        # shortcut: first page only (up to 1000 tags), enough for a newer-version check; follow Link pages if not
-        status, _, body = _call(repository, "tags/list?n=1000", "application/json")
-        found = json.loads(body).get("tags") if status == 200 else None
-    except (NetError, ValueError, AttributeError):
-        return None
-    return [t for t in found if isinstance(t, str)] if isinstance(found, list) else None
+PAGES = 5  # pages of 1000 tags read when looking for a newer version (ghcr.io rate-limits near 15)
+
+
+def github_of(repository):
+    """ghcr.io/owner/repo or a Docker Hub owner/repo -> (owner, repo) to try on GitHub, else None."""
+    parts = repository.split("/")
+    if len(parts) == 3 and parts[0] == "ghcr.io":
+        return parts[1], parts[2]
+    if len(parts) == 2 and "." not in parts[0]:
+        return parts[0], parts[1]
+    return None
+
+
+def tag_pages(repository, pages=1):
+    """(tags, more): the tags a registry lists, up to `pages` pages of 1000, and whether it has more than were read.
+    tags is None when none could be read."""
+    found, what, more = [], "tags/list?n=1000", False
+    for _ in range(pages):
+        try:
+            status, hdrs, body = _call(repository, what, "application/json")
+            page = json.loads(body).get("tags") if status == 200 else None
+        except (NetError, ValueError, AttributeError):
+            page = None
+        if not isinstance(page, list):
+            more = bool(found)  # cut off part-way (a rate limit, a timeout)
+            break
+        found += [t for t in page if isinstance(t, str)]
+        link = re.search(r'<[^>]*[?&]last=([^&>]+)[^>]*>\s*;\s*rel="?next"?', hdrs.get("Link", "") or "")
+        more = bool(link)
+        if not link:
+            break
+        what = f"tags/list?n=1000&last={link.group(1)}"
+    return (found or None), more
+
+
+def newest_tag(repository, current):
+    """(newer tag or None, note): the highest tag shaped like the current one above it. note is '' when the whole
+    list was read; 'partial' when the registry has more (Docker Hub and ghcr.io list in their own order, so the newest
+    can be past what was read; GitHub's newest release is tried then); None when the list can't be read."""
+    listed, more = tag_pages(repository, PAGES)
+    if listed is None:
+        return None, None
+    newer = newer_tag(current, listed)
+    if not more:
+        return newer, ""
+    where = github_of(repository)
+    release = latest_release(*where) if where else None
+    for candidate in ({release, release.lstrip("v")} if release else ()):
+        if newer_tag(current, [t for t in (newer, candidate) if t]) == candidate and tag_exists(repository, candidate):
+            newer = candidate
+    return newer, "partial"
 
 
 def newer_tag(current, available):

@@ -105,17 +105,17 @@ class ComposeTests(unittest.TestCase):
         self.assertEqual(sum("bind address" in x for x in s["skipped"]), 2)
         self.assertEqual(s["ports"][0], (5432, 5432, "tcp"))
 
-    def test_companions(self):
+    def test_needs_are_what_a_service_depends_on_and_not_the_reverse(self):
         services = {"app": {"depends_on": ["db", "redis"]}, "db": {}, "redis": {}, "solo": {}}
-        self.assertEqual(compose.companions(services, "app"), ["db", "redis"])
-        self.assertEqual(compose.companions({"a": {"depends_on": {"b": {"condition": "x"}}}, "b": {}}, "a"), ["b"])
-        self.assertEqual(compose.companions(services, "solo"), [])
-        self.assertEqual(compose.companions(services, "db"), ["app"])  # db is needed by app
+        self.assertEqual(compose.needs(services, "app"), ["db", "redis"])
+        self.assertEqual(compose.needs({"a": {"depends_on": {"b": {"condition": "x"}}}, "b": {}}, "a"), ["b"])
+        self.assertEqual(compose.needs(services, "solo"), [])
+        self.assertEqual(compose.needs(services, "db"), [])  # app needs db, not the other way round
 
     def test_profiles_digest_and_hardening(self):
         services = {"app": {"image": "a"}, "extra": {"image": "b", "profiles": ["debug"], "depends_on": ["app"]}}
         self.assertEqual(list(compose.active(services)), ["app"])
-        self.assertEqual(compose.companions(compose.active(services), "app"), [])
+        self.assertEqual(compose.needs(compose.active(services), "app"), [])
         s = compose.to_spec("db", {"image": "valkey/valkey:9@sha256:abc", "security_opt": ["no-new-privileges:true"]})
         self.assertEqual((s["repository"], s["tag"], s["skipped"]), ("valkey/valkey", "9", []))
         self.assertEqual(len(s["notes"]), 2)
@@ -613,7 +613,7 @@ services:
 
     def test_find_follows_needs_and_skips_auto_updaters(self):
         services = compose.load_services(self.SERVICES)
-        self.assertEqual(companions.find(services, "app"), ["db", "worker", "cache"])
+        self.assertEqual(companions.find(services, "app"), ["db", "cache", "worker"])  # cache before its worker
 
     def test_network_made_once_and_names_checked(self):
         calls, exists = [], {"dockhand-fam": 1}
@@ -1069,10 +1069,11 @@ class AppsTests(unittest.TestCase):
         def midclt(method, *params, **kw):
             sent.append((method, params))
             return {"app.query": self.QUERY, "app.config": cfg}.get(method)
-        real = (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tags, registry.tag_exists,
-                ask.choose, ask.ask, ask.yes)
+        real = (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tag_pages, registry.tag_exists,
+                ask.choose, ask.ask, ask.yes, truenas.wait_running)
         truenas.midclt, truenas.used_ports, truenas.port_busy = midclt, lambda: {3001, 8080}, lambda p, proto: False
-        registry.tags, registry.tag_exists = lambda r: ["1.22.0", "1.23.4", "2.0.0-beta", "latest"], lambda r, t: True
+        registry.tag_pages = lambda r, pages=1: (["1.22.0", "1.23.4", "2.0.0-beta", "latest"], False)
+        registry.tag_exists = lambda r, t: True
         choices, answers, yeses = iter(choices), iter(answers), iter(yeses)
         def choose(q, options, default=None, always=False):
             want = next(choices)
@@ -1085,11 +1086,12 @@ class AppsTests(unittest.TestCase):
             return a
         ask.choose, ask.ask = choose, answer
         ask.yes = lambda q, default=False: next(yeses)
+        truenas.wait_running = lambda name, **kw: "RUNNING"  # the real one waits for the app to settle
         try:
             changes = apps.edit(pick)
         finally:
-            (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tags, registry.tag_exists,
-             ask.choose, ask.ask, ask.yes) = real
+            (truenas.midclt, truenas.used_ports, truenas.port_busy, registry.tag_pages, registry.tag_exists,
+             ask.choose, ask.ask, ask.yes, truenas.wait_running) = real
         ask.flush()
         return changes, sent, cfg
 
@@ -1171,10 +1173,10 @@ class AppsTests(unittest.TestCase):
                   "upgrade_available": True, "human_version": "1.4_1.3.30", "latest_version": "1.3.31"},
                  {"name": "immich", "metadata": {"name": "immich"}, "upgrade_available": False}]
         tags = {"a": "latest", "b": "latest", "c": "1.2.0"}
-        real = (truenas.midclt, registry.tags, net.releases)
+        real = (truenas.midclt, registry.tag_pages, net.releases)
         truenas.midclt = lambda m, *p, **kw: (query if m == "app.query" else
                                                {"image": {"repository": "ghcr.io/o/r", "tag": tags[p[0]]}})
-        registry.tags = lambda r: ["1.2.0", "1.3.0"]
+        registry.tag_pages = lambda r, pages=1: (["1.2.0", "1.3.0"], False)
         net.releases = lambda owner, repo: [("v1.4.0", "2026-12-09", "Not yet tagged"),
                                             ("v1.3.0", "2026-12-01", "Faster search"), ("v1.2.0", "2026-11-01", "Old")]
         out = io.StringIO()
@@ -1182,7 +1184,7 @@ class AppsTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 versions.check()
         finally:
-            truenas.midclt, registry.tags, net.releases = real
+            truenas.midclt, registry.tag_pages, net.releases = real
         text = out.getvalue()
         self.assertIn("a: TrueNAS says a newer 'latest'", text)
         self.assertIn("b: 'latest' is up to date", text)

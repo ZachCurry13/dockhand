@@ -24,7 +24,7 @@ def walk(name, answers=None):
     raw = "\n".join(compose.carried_text(compose.load_services(text), s) for s in [main] + needs)
     asked = compose.variables_without_default(raw)
     filled = {v: (answers or {}).get(v, "x") for v in asked}
-    services = compose.use_dotenv(compose.load_services(compose.substitute(text, filled)), filled)
+    services = compose.use_dotenv(compose.load_filled(text, filled), filled)
     specs = {s: compose.to_spec(s, services[s]) for s in [main] + needs}
     return main, needs, asked, specs
 
@@ -56,7 +56,7 @@ class RealComposeTests(unittest.TestCase):
 
     def test_paperless_keeps_its_own_env_file_note(self):
         main, needs, _, specs = walk("paperless.yml")
-        self.assertEqual((main, needs), ("webserver", ["broker", "db"]))
+        self.assertEqual((main, needs), ("webserver", ["db", "broker"]))
         self.assertTrue(any("env_file" in n for n in specs["webserver"]["notes"]))  # docker-compose.env isn't asked
 
     def test_single_container_apps(self):

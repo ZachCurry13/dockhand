@@ -3,9 +3,9 @@ import re
 import shlex
 
 
-def _error(message):
-    from .compose import ComposeError  # late: compose imports this module
-    return ComposeError(message)
+def _error(message, ranged=False):
+    from .compose import ComposeError, PortRange  # late: compose imports this module
+    return (PortRange if ranged else ComposeError)(message)
 
 
 def port_number(value, what):
@@ -30,7 +30,7 @@ def parse_port(p):
     parts = s.split(":")
     host, cont = (None, parts[0]) if len(parts) == 1 else (parts[-2], parts[-1])
     if "-" in cont or (host and "-" in host):
-        raise _error(f"port range {p} is not supported; add those ports by hand in Edit")
+        raise _error(f"port range {p} (Dockhand can't set ranges)", ranged=True)
     if proto not in ("tcp", "udp"):
         raise _error(f"port {p} uses protocol {proto}")
     return (port_number(host, "host port") if host else None), port_number(cont, "container port"), proto

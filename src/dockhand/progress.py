@@ -9,6 +9,7 @@ import threading
 import time
 
 KEEP = 65536  # characters of output kept for the result and error message
+CODES = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")  # midclt's own bar moves the cursor up; here that erases earlier lines
 
 
 def show(text, out=sys.stdout):
@@ -37,8 +38,11 @@ def run_job(cmd, timeout, out=sys.stdout, tick=20):
             text = data.decode("utf-8", "replace")
             seen = (seen + text)[-KEEP:]
             *parts, buf = re.split(r"[\r\n]", buf + text)  # progress bars redraw with \r
-            for part in (s.strip() for s in parts):
-                if part and not part.startswith(("{", "[", "null")):
+            for part in (CODES.sub("", s).strip() for s in parts):
+                if part.startswith("Total Progress:"):  # the bar itself isn't drawn here; its percent joins the status
+                    percent = re.search(r"[\d.]+%", part)
+                    show(f"{last} {percent.group(0)}" if percent and last else last, out)
+                elif part and not part.startswith(("{", "[", "null")):
                     last = part
                     show(part, out)
         p.wait()

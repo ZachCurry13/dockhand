@@ -4,19 +4,21 @@ import socket
 import sys
 import time
 
-from . import access, ask, dockerpull, truenas
+from . import access, ask, dockerpull, settings, truenas
 from .truenas import IX_PREFIX
 
 LOGS = "docker logs --tail 30 $(docker ps -aq --filter name={0} | head -1)"
 
 
 def app_datasets(name, cfg):
-    """The app's own datasets (/mnt/<parent>/<name>, /mnt/<fast>/<name>), never shared folders like Movies."""
+    """The app's own datasets (/mnt/<parent>/<name>, /mnt/<fast>/<name>), never shared folders like Movies:
+    not even for an app named like one (a rollback would take the whole shared folder back in time)."""
+    shared = {p.rstrip("/") for p in ((settings.load() or {}).get("folders") or {}).values()}
     found = set()
     for s in cfg.get("storage", []):
         path = (s.get("host_path_config") or {}).get("path", "") if s.get("type") == "host_path" else ""
         for c in (path, os.path.dirname(path)):
-            if c.startswith("/mnt/") and os.path.basename(c) == name:
+            if c.startswith("/mnt/") and os.path.basename(c) == name and c.rstrip("/") not in shared:
                 found.add(c[len("/mnt/"):])
     return sorted(d for d in found if truenas.dataset_exists(d))
 
@@ -42,8 +44,10 @@ def fetch(values):
 
 
 def restore(name, before, snaps):
-    """Old settings back, data rolled back to the snapshots while the app is stopped, then started."""
-    truenas.midclt("app.update", name, {"values": before}, job=True, timeout=1800)
+    """Old settings back (when there are any: a 'latest' app has none), data rolled back to the snapshots while
+    the app is stopped, then started."""
+    if before:
+        truenas.midclt("app.update", name, {"values": before}, job=True, timeout=1800)
     truenas.midclt("app.stop", name, job=True, timeout=600)
     for snap in snaps:
         truenas.midclt("pool.snapshot.rollback", snap, {"recursive_rollback": True})
@@ -54,13 +58,26 @@ def restore(name, before, snaps):
 def went_wrong(name, state, before, snaps):
     """After a failed change: show why, offer the way back. True when the change was undone."""
     ask.say(f"{name} is {state} after the change. Why: {LOGS.format(name)}")
-    if snaps and ask.yes("Put the old settings back and roll the app's data back to the snapshot?", True):
-        ask.say(f"{name} is {restore(name, before, snaps)} with the old settings and data.")
+    if snaps and ask.yes(("Put the old settings back and roll" if before else "Roll")
+                         + " the app's data back to the snapshot?", True):
+        ask.say(f"{name} is {restore(name, before, snaps)} with " + ("the old settings and data." if before
+                                                                     else "its data rolled back."))
         return True
     if before and ask.yes("Put the old settings back?", True):
         ask.say(f"{name} is {truenas.update_app(name, before)} with the old settings.")
         return True
     return False
+
+
+def after_error(name, error, before, snaps):
+    """TrueNAS failed the change. An app that still runs was not touched; one that doesn't may already have the new
+    settings, so the way back is offered. True when the (broken) change is kept."""
+    state = truenas.app_state(name)
+    if state == "RUNNING":
+        ask.say(f"TrueNAS did not apply the change ({error}); {name} is unchanged and running.")
+        return False
+    ask.say(f"TrueNAS failed half-way ({error}).")
+    return not went_wrong(name, state, before, snaps)
 
 
 def save(name, cfg, before, snapshot=False):
@@ -71,7 +88,10 @@ def save(name, cfg, before, snapshot=False):
         fetch(cfg)
     ask.say(f"Saving; TrueNAS restarts {name} and Dockhand waits for it (up to a few minutes)...")
     ask.flush()
-    state = truenas.update_app(name, cfg)
+    try:
+        state = truenas.update_app(name, cfg)
+    except truenas.TrueNASError as e:
+        return after_error(name, e, before, snaps)
     if state == "RUNNING":
         ask.say(f"{name} is updated and running.")
         return True
@@ -86,7 +106,10 @@ def pull(name):
     fetch(cfg)
     ask.say(f"Restarting {name} on the newer image...")
     ask.flush()
-    truenas.midclt("app.pull_images", name, {"redeploy": True}, job=True, timeout=1800)
+    try:
+        truenas.midclt("app.pull_images", name, {"redeploy": True}, job=True, timeout=1800)
+    except truenas.TrueNASError as e:
+        return after_error(name, e, None, snaps)
     state = truenas.wait_running(name)
     if state == "RUNNING":
         ask.say(f"{name} is updated and running.")
@@ -116,6 +139,7 @@ def install(app, values, storage, own_dirs, uid, gid):
 
 def after_install(name, values):
     """Say whether the new app came up, and where to open it."""
+    print(f"  Checking that {name} stays up...")
     state = truenas.wait_running(name)
     if state == "RUNNING":
         print(f"Done. {name} is running; change it with: dockhand edit {name}")
